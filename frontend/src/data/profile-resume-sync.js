@@ -69,14 +69,17 @@ const mostLineLetters = 1000;
 // ---------- Profile -> resume ----------
 
 // before: your profile as it was saved before; after: what you just saved.
-// email: your account's email. Gives back a promise that's done when the
+// email: your account's email. account: whose resume (pages read it BEFORE
+// saving the profile and pass it in, so if you log out and someone else logs in
+// while it saves, your details don't go onto their resume).
+// Gives back a promise that's done when the
 // resume is updated (in this browser right away, your account a moment later).
 // Besides what you changed, it also fills in any of these boxes that are
 // still EMPTY on your resume, and starts your resume if you don't have one.
 // So an account whose profile was filled in before this file existed gets
 // its resume filled in the next time it saves (it never overwrites a box
 // that has something in it, unless you changed that part of your profile)
-export function copyProfileToResume(before, after, email) {
+export function copyProfileToResume(before, after, email, account = loggedInId()) {
   return updateResume((current) => {
     // No resume yet: compare with an empty profile, so everything you've
     // filled in counts as new. If there's nothing to put in it, don't make one
@@ -149,7 +152,7 @@ export function copyProfileToResume(before, after, email) {
 
     // Nothing different: don't save (null means "no change")
     return JSON.stringify(resume) === JSON.stringify(current) ? null : resume;
-  });
+  }, account);
 }
 
 // ---------- Resume -> profile ----------
@@ -180,8 +183,10 @@ const firstSchool = (resume) => resume.education[0]?.school.trim() ?? "";
 async function sendResumeChanges() {
   const before = pendingBefore;
   const after = pendingAfter;
+  // whose changes these are (read now: the waits below can outlast a login)
+  const account = pendingAccount;
   // Nothing waiting, or someone else is logged in now: drop it
-  if (before === null || after === null || loggedInId() !== pendingAccount) {
+  if (before === null || after === null || loggedInId() !== account) {
     pendingBefore = null;
     return;
   }
@@ -202,7 +207,13 @@ async function sendResumeChanges() {
 
   // Your profile as it is now, with just those changes made.
   // .slice() cuts anything longer than the profile's boxes allow
-  const profile = await latestProfile();
+  const profile = await latestProfile(account);
+  // Logged out (or someone else logged in) while it asked: drop it. Your resume
+  // keeps the change; only this copy into your profile is skipped
+  if (loggedInId() !== account) {
+    pendingBefore = null;
+    return;
+  }
   if (profile === null) return; // not known (no internet): try again later
   const next = { ...profile };
   if (nameChanged) next.name = name.slice(0, most.name);
@@ -215,7 +226,8 @@ async function sendResumeChanges() {
   next.skills = skills;
 
   try {
-    await saveProfile(next);
+    // only to this account (if someone else is logged in by now, it isn't sent)
+    await saveProfile(next, false, account);
     // Sent. If you typed more while it was on its way, the next send starts
     // from what this one sent
     pendingBefore = pendingAfter === after ? null : after;

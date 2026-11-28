@@ -50,7 +50,7 @@ import { previousVisit } from "../data/last-visit.js";
 import { undecided } from "../data/majors.js";
 // accountKey keeps each account's hidden companies apart on a shared computer, and
 // useLoggedInId says who's logged in (null for a guest, see "Guests" below) (login-status.js)
-import { accountKey, useLoggedInId } from "../login-status.js";
+import { accountKey, loggedInId, useLoggedInId } from "../login-status.js";
 // isPastDeadline says if a job's deadline has gone by (it then says "Closed").
 // isDueWithin says if it's due in the next few days, and initialsOf makes the "GL" for a logo.
 import { initialsOf, isDueWithin, isPastDeadline } from "../data/opportunities.js";
@@ -524,10 +524,12 @@ function LevelPrompt(props) {
     setMessage("");
     try {
       // Saving replaces the whole profile, so it starts from the newest copy
-      // (latestProfile), with only the level changed
-      const latest = await latestProfile();
+      // (latestProfile), with only the level changed. account: whose, read before
+      // waiting, so the save can only go to the account the copy came from
+      const account = loggedInId();
+      const latest = await latestProfile(account);
       if (!latest) throw new Error("Couldn't reach the server. Try again in a minute.");
-      await saveProfile({ ...latest, level: level });
+      await saveProfile({ ...latest, level: level }, false, account);
       setMessage(
         (level === "high-school" ? "Saved: you're in high school." : "Saved: you're in college.") +
           " You can change it any time on My info.",

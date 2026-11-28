@@ -31,6 +31,9 @@ import { saveProfile, skipGuideForNow, useMyProfile } from "../data/profile.js";
 // Copies your name, city, school, and skills into your resume too, so the
 // Resume builder already has them (data/profile-resume-sync.js)
 import { copyProfileToResume } from "../data/profile-resume-sync.js";
+// Who's logged in, read before saving, so the resume copy goes to the same
+// account even if someone logs out meanwhile (login-status.js)
+import { loggedInId } from "../login-status.js";
 // The name on your account, to fill in the Name box for you
 import { useCurrentUser } from "../use-current-user.js";
 
@@ -163,11 +166,14 @@ function Welcome() {
     setSaving(true);
     setMessage("");
     try {
-      await saveProfile(shown, true);
+      // whose: read now, before waiting for the server
+      const account = loggedInId();
+      await saveProfile(shown, true, account);
       // Then your resume. It waits for this, so the Resume builder already
       // has your answers if you open it right away. (If it doesn't work, your
-      // profile is still saved, so the guide carries on)
-      await copyProfileToResume(profile.data, shown, me.email).catch(() => {});
+      // profile is still saved, so the guide carries on.) Only YOUR resume:
+      // if someone else logged in meanwhile, it's skipped
+      await copyProfileToResume(profile.data, shown, me.email, account).catch(() => {});
       setCurrent(steps.length);
     } catch (error) {
       // Stay on this step, so you can press Finish again
@@ -190,11 +196,14 @@ function Welcome() {
       return;
     }
     setSaving(true);
+    // whose: read before waiting, like Finish above
+    const account = loggedInId();
     try {
-      await saveProfile(shown, true);
-      await copyProfileToResume(profile.data, shown, me.email).catch(() => {});
+      await saveProfile(shown, true, account);
+      await copyProfileToResume(profile.data, shown, me.email, account).catch(() => {});
     } catch {
-      skipGuideForNow();
+      // (only for this account: if someone else logged in meanwhile, it's not their skip)
+      if (loggedInId() === account) skipGuideForNow();
     }
     // replace: pressing Back from Opportunities doesn't bring the guide back
     navigate("/discovery", { replace: true });

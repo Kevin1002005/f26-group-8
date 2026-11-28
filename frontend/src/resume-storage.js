@@ -26,7 +26,7 @@ import { api, canRetry } from './api.js';
 // (login-status.js): on a shared computer, the next person to log in gets
 // their own resume, not yours. Yours stays for when you log back in.
 // loggedInId says whose resume it is right now
-import { accountKey, loggedInId, readAccountItem, useLoggedInId } from './login-status.js';
+import { accountKey, forgetAccountCopies, loggedInId, readAccountItem, useLoggedInId } from './login-status.js';
 
 // The name it's saved under in localStorage (plus the account's id, added by accountKey)
 const storageKey = 'scoutsearch-resume';
@@ -174,9 +174,9 @@ function keepHere(account, resume, unsent) {
 
 // Saves the whole resume: in this browser now, and to your account a moment
 // after you stop typing (see sendSoon). Gives back true if this browser saved
-// it, or false if its storage is full or turned off, so the page can warn you
-export function saveResume(resume) {
-    const account = loggedInId();
+// it, or false if its storage is full or turned off, so the page can warn you.
+// account is whose resume it is (the one logged in now, unless you pass one)
+export function saveResume(resume, account = loggedInId()) {
     if (account) sendSoon(account, resume);
     return keepHere(account, resume, true);
 }
@@ -302,6 +302,10 @@ function sendNow(options = {}) {
                 markSent(job.account);
                 setStatus(job.account, 'saved');
             }
+            // Logged out while it was on its way: Log out kept this browser's copy
+            // only because it hadn't reached the account yet. Now it has, so it goes
+            // (unless a newer change is still waiting to be sent)
+            if (loggedInId() !== job.account) forgetAccountCopies(job.account, { keepUnsent: true });
         } catch (error) {
             if (error.status === 409 && error.body?.resume) {
                 // Another device saved a different one first. Keep both (yours
@@ -389,14 +393,17 @@ async function syncResume() {
 // your newest resume, not an old copy. change(resume) is given the resume (or
 // null if you don't have one yet) and gives back the new one, or null for "no
 // change". The new one is saved the same way the builder saves: here right
-// away, and to your account a moment later
-export async function updateResume(change) {
-    const account = loggedInId();
-    if (!account) return;
+// away, and to your account a moment later.
+// account is whose resume to change (the one logged in now, unless you pass one).
+// A page that waited for something first (saving your profile) passes the account
+// it read BEFORE waiting: if someone else has logged in since, nothing changes,
+// so your details never end up on their resume
+export async function updateResume(change, account = loggedInId()) {
+    if (!account || loggedInId() !== account) return;
     await syncResume();
     if (loggedInId() !== account) return;
     const changed = change(loadResume(account));
-    if (changed) saveResume(changed);
+    if (changed) saveResume(changed, account);
 }
 
 // "Keep this device's version" (after a clash): save this browser's resume over

@@ -45,6 +45,8 @@ import { api } from "../api.js";
 // Your profile, for "For your major" and high school or college (data/profile.js),
 // and saving that choice (LevelPrompt). And the "undecided" choice (data/majors.js)
 import { latestProfile, saveProfile, useMyProfile } from "../data/profile.js";
+// When you last opened Opportunities, for "3 new matches since your last visit" (data/last-visit.js)
+import { previousVisit } from "../data/last-visit.js";
 import { undecided } from "../data/majors.js";
 // accountKey keeps each account's hidden companies apart on a shared computer, and
 // useLoggedInId says who's logged in (null for a guest, see "Guests" below) (login-status.js)
@@ -185,8 +187,11 @@ const noFilters = { level: "", setting: "", posted: "", deadline: "", paidOnly: 
 // for the backend. URLSearchParams takes care of spaces and odd letters.
 // Empty filters are left out. Each hidden company is its own "hide=..."
 // withRelated adds the fields next to your major (see MoreSuggestions)
-function queryFor({ search, picked, sortBy, filters, forMajor, withRelated, hidden }) {
+// addedSince (a time, or null): only jobs ScoutSearch saved after it ("new since
+// your last visit", see NewMatches)
+function queryFor({ search, picked, sortBy, filters, forMajor, withRelated, hidden, addedSince }) {
   const query = new URLSearchParams();
+  if (addedSince) query.set("added_since", addedSince);
   if (search.trim()) query.set("q", search.trim());
   if (picked !== "All") query.set("type", typeValues[picked]);
   if (sortBy !== "newest") query.set("sort", sortBy);
@@ -606,6 +611,69 @@ function NumberMissing() {
       <span aria-hidden="true">–</span>
       <span className="sr-only">Couldn't load</span>
     </>
+  );
+}
+
+// ---------- New since your last visit (plan item #23) ----------
+
+// When your last visit was, in words: "earlier today", "yesterday", or "on Nov 22"
+function sinceWords(since) {
+  const then = new Date(since);
+  const day = (date) => date.toLocaleDateString("en-CA"); // the day, like "2026-11-22"
+  const today = new Date();
+  const yesterday = new Date(today);
+  yesterday.setDate(today.getDate() - 1);
+  if (day(then) === day(today)) return "earlier today";
+  if (day(then) === day(yesterday)) return "yesterday";
+  // the year too, if it isn't this year ("on Dec 28, 2025"), so an old visit doesn't read as recent
+  const sameYear = then.getFullYear() === today.getFullYear();
+  return "on " + then.toLocaleDateString("en-US", sameYear ? { month: "short", day: "numeric" } : { month: "short", day: "numeric", year: "numeric" });
+}
+
+// "3 new matches since your last visit on Nov 22." at the top of Opportunities,
+// with "Show only these", which switches the list to just those jobs and back
+// (it's an on/off button, like "For your major": aria-pressed says which).
+// A "match" is a job that fits the filters you have on right now (your level,
+// your major, ...), that ScoutSearch saved after your last visit, whenever the
+// company posted it.
+// props.count is how many (null until the answer arrives, or if it couldn't be
+// asked), props.since is when your last visit was (see data/last-visit.js), and
+// props.onlyNew / props.setOnlyNew are the button's on/off.
+// Nothing shows on a first visit (no since), or while there's nothing new to
+// show, with two exceptions, so the button never disappears from under you:
+//   - "Show only these" is on: the box stays, so it can be turned off again
+//   - props.keepShowing: the button has been pressed on this page. Otherwise
+//     turning it off with nothing new would take the button away while the
+//     keyboard focus is on it, dropping the focus to the top of the page (WCAG)
+function NewMatches(props) {
+  if (!props.since) return null;
+  const nothingToShow = props.count === null || props.count === 0;
+  if (nothingToShow && !props.onlyNew && !props.keepShowing) return null;
+  const word = props.count === 1 ? "match" : "matches";
+  // When your last visit was, in words ("earlier today", "on Nov 22")
+  const when = sinceWords(props.since);
+  return (
+    // aria-label names the box for screen readers (WCAG)
+    <section className="discovery-new" aria-label="New since your last visit">
+      <p className="discovery-new-words">
+        {props.count === null ? (
+          // the count couldn't be asked (no internet): say what the list is showing
+          (props.onlyNew ? "Showing only the jobs that are new since your last visit " : "Couldn't count the new matches since your last visit ") + when + "."
+        ) : props.count === 0 ? (
+          "No new matches with these filters since your last visit " + when + "."
+        ) : (
+          <>
+            <strong className="discovery-new-number">{props.count.toLocaleString()}</strong> new {word} since your last
+            visit {when}.
+          </>
+        )}
+      </p>
+      <button type="button" className="discovery-chip" aria-pressed={props.onlyNew} onClick={() => props.setOnlyNew(!props.onlyNew)}>
+        {/* The check mark only shows while it's on; aria-pressed says the same */}
+        {props.onlyNew && <span aria-hidden="true">✓ </span>}
+        Show only these
+      </button>
+    </section>
   );
 }
 
@@ -2161,11 +2229,27 @@ function wait(ms) {
   return new Promise((done) => setTimeout(done, ms));
 }
 
-// Discovery is the whole page. It puts the pieces above together, and it
+// DiscoveryPage is the whole page. It puts the pieces above together, and it
 // remembers the search, the tab, the sort, and the filters, so everything stays in sync.
-function Discovery() {
+// (Discovery, at the bottom of this file, starts a fresh one for each account)
+function DiscoveryPage() {
   // Who's logged in, or null for a guest (see "Guests" near the top of this file)
-  const isGuest = !useLoggedInId();
+  const loggedInAccount = useLoggedInId();
+  const isGuest = !loggedInAccount;
+  // When your last visit to Opportunities was (as text), or null on a first
+  // visit or for guests (see data/last-visit.js). Worked out once, when the
+  // page opens, so it doesn't change while you're here
+  const [since] = useState(() => previousVisit(loggedInAccount));
+  // "Show only these" in the "new since your last visit" box (NewMatches): true
+  // while the list shows only the jobs that are new since then
+  const [onlyNew, setOnlyNew] = useState(false);
+  // true once that button has been pressed on this page: then the box stays
+  // (see NewMatches), so the button never disappears from under the keyboard focus
+  const [usedOnlyNew, setUsedOnlyNew] = useState(false);
+  function chooseOnlyNew(on) {
+    setOnlyNew(on);
+    setUsedOnlyNew(true);
+  }
   // The extra info at the end of the address. For "/discovery?job=abc",
   // searchParams.get("job") gives "abc". setSearchParams changes it.
   // (Up here because "?level=" is read when the page opens, below)
@@ -2226,7 +2310,7 @@ function Discovery() {
   // fetchPage): yours (queryFor), or the public one for guests (guestQueryFor)
   const query = isGuest
     ? "/jobs?" + guestQueryFor({ search, picked, filters: shownFilters })
-    : "/jobs/for-me?" + queryFor({ search, picked, sortBy, filters: shownFilters, forMajor, withRelated, hidden });
+    : "/jobs/for-me?" + queryFor({ search, picked, sortBy, filters: shownFilters, forMajor, withRelated, hidden, addedSince: onlyNew ? since : null });
 
   // What the backend sent: { query (which filters it's for), list, total, more,
   // page }. null until the first answer arrives
@@ -2300,7 +2384,8 @@ function Discovery() {
   // job on the site, so a CS major's "First up" could be any field's job)
   // (Not for guests: the box isn't shown to them, and the public list can't
   // pick the jobs due soon)
-  const dueSoonQuery = "/jobs/for-me?" + queryFor({ search, picked, sortBy: "deadline", filters: { ...shownFilters, deadline: "soon" }, forMajor, withRelated, hidden });
+  // (With "Show only these" on, only the new ones count, like the list)
+  const dueSoonQuery = "/jobs/for-me?" + queryFor({ search, picked, sortBy: "deadline", filters: { ...shownFilters, deadline: "soon" }, forMajor, withRelated, hidden, addedSince: onlyNew ? since : null });
   useEffect(() => {
     if (isGuest) return;
     let ignore = false;
@@ -2320,6 +2405,37 @@ function Discovery() {
       clearTimeout(timer);
     };
   }, [dueSoonQuery, tries, isGuest]);
+
+  // How many jobs that fit your filters are new since your last visit, for the
+  // box at the top (NewMatches). Same filters as the list, plus "saved after
+  // your last visit" (newest first: the order doesn't matter for counting, and
+  // Best fit would have to score every job first). null until it's known, and
+  // it stays null for guests and on a first visit (no last visit to count from)
+  const [newCount, setNewCount] = useState(null);
+  const newQuery = since && !isGuest
+    ? "/jobs/for-me?" + queryFor({ search, picked, sortBy: "newest", filters: shownFilters, forMajor, withRelated, hidden, addedSince: since })
+    : null;
+  useEffect(() => {
+    if (!newQuery) return;
+    let ignore = false;
+    // waits 0.3 seconds like the list, so typing a word is one request, not one per letter
+    const timer = setTimeout(() => {
+      fetchPage(newQuery, 1)
+        .then((page) => {
+          if (!ignore) setNewCount(page.total ?? 0);
+        })
+        .catch(() => {
+          // Couldn't ask: null. The box doesn't show then (it's extra news, not
+          // something you need), unless "Show only these" is on or was used:
+          // then it says what's going on, and keeps its button (see NewMatches)
+          if (!ignore) setNewCount(null);
+        });
+    }, 300);
+    return () => {
+      ignore = true;
+      clearTimeout(timer);
+    };
+  }, [newQuery, tries]);
 
   // true while the list on screen is for older filters
   const updating = results !== null && results.query !== query;
@@ -2393,7 +2509,7 @@ function Discovery() {
 
   // "Clear filters" (and "Show all opportunities"): the search, the tab, and
   // every filter back to the start. "For your major" turns off (it's a filter
-  // too); your hidden companies stay hidden
+  // too), and so does "Show only these" (the new ones); your hidden companies stay hidden
   function clearFilters() {
     setSearch("");
     setPicked("All");
@@ -2401,10 +2517,11 @@ function Discovery() {
     setLevelChoice("");
     setMajorChoice(false);
     setWithRelated(false);
+    setOnlyNew(false);
   }
   // (A major the backend skipped doesn't count: it isn't filtering anything, see FilterBar)
   const filtersInUse = JSON.stringify(shownFilters) !== JSON.stringify(noFilters) || search.trim() !== "" || picked !== "All"
-    || (forMajor && results?.majorIgnored !== true);
+    || (forMajor && results?.majorIgnored !== true) || onlyNew;
 
   // "Hide jobs from Acme" (in a job's pop-up), and "Show again" (under More filters)
   function hideCompany(company) {
@@ -2531,6 +2648,8 @@ function Discovery() {
           <>
             {/* "Where are you in school?", until you've picked (see LevelPrompt) */}
             <LevelPrompt profile={profile} />
+            {/* "3 new matches since your last visit", with "Show only these" (see NewMatches) */}
+            <NewMatches count={newCount} since={since} onlyNew={onlyNew} setOnlyNew={chooseOnlyNew} keepShowing={usedOnlyNew} />
             {/* "Search the web" (only once something is typed in the search bar) */}
             <WebSearch search={search} onFound={() => setTries((count) => count + 1)} onHide={hideCompany} hidden={hidden} />
             {/* (loading only while it's still coming: if it couldn't be loaded,
@@ -2621,6 +2740,18 @@ function Discovery() {
       </main>
     </>
   );
+}
+
+// Discovery is what App.jsx shows: DiscoveryPage, started fresh for each account.
+// Opportunities is open to guests, so it can stay open while you log out in
+// another tab (it turns into the guest page) and someone else logs in. Some
+// things are worked out once, when the page opens: your last visit ("new since
+// your last visit") and your hidden companies. Without this, the next person
+// would get yours. key tells React "a different key is a different page": it
+// throws the old one away and starts a new one, with the new account's things
+function Discovery() {
+  const account = useLoggedInId();
+  return <DiscoveryPage key={account ?? "guest"} />;
 }
 
 // "export default" lets App.jsx import this page.

@@ -156,6 +156,8 @@ router.get('/', async (req, res) => {
 // &major=only    only jobs that fit your major (from your profile)
 //       =related your major, or a field next to it (RELATED_MAJORS in fit.ts)
 // &sort=         newest (the default) | fit | deadline | company
+// &added_since=  a time ("2026-11-22T15:04:05.000Z"): only jobs ScoutSearch saved after it, for
+//                "3 new matches since your last visit" on Opportunities (plan item #23)
 // &page=         1, 2, 3... (50 jobs a page)
 // -> { jobs: [each job, plus fit: { score, reasons } and checklist: "Can I apply?" (checklistFor
 //      in fit.ts: [{ kind, text, status, note }])], total, more, major,
@@ -174,6 +176,7 @@ const CACHE_MS = Number(process.env.JOBS_CACHE_SECONDS ?? 300) * 1000;
 type ListedJob = Record<string, unknown> & {
   id: string; title: string; organization: string; type: string; level: string; setting: string | null;
   paid: boolean | null; location: string | null; deadline: string | null; posted_at: string | null;
+  created_at?: string | null;  // when ScoutSearch first saved it
   description: string | null; requirements: string[] | null;
   ai_majors?: string[] | null; ai_skills?: string[] | null; ai_tagged_at?: string | null;
 };
@@ -307,6 +310,16 @@ router.get('/for-me', authenticateToken, async (req, res) => {
   }
   const q = cleanBox(qText, /[^\p{L}\p{M}\p{N}\s-]/gu, 100);
   const location = cleanBox(locationText, /[^\p{L}\p{M}\p{N}\s,.'-]/gu, 60);
+  // &added_since=: a time, as text (at most 40 letters). Anything that isn't a time is a 400.
+  // It's kept between a year ago and now, so a wrong clock on the student's computer (a time in
+  // the future) just means "nothing new yet"
+  const sinceText = req.query.added_since;
+  let addedSince: number | undefined;
+  if (sinceText !== undefined && sinceText !== '') {
+    const time = typeof sinceText === 'string' && sinceText.length <= 40 ? Date.parse(sinceText) : NaN;
+    if (!Number.isFinite(time)) return res.status(400).json({ error: 'Unknown date' });
+    addedSince = Math.min(Math.max(time, Date.now() - 366 * 24 * 60 * 60 * 1000), Date.now());
+  }
 
   // the student (for best fit and "only my major") and the jobs, all at once
   const me = req.user!.id;
@@ -338,7 +351,7 @@ router.get('/for-me', authenticateToken, async (req, res) => {
   // filter, sort, one page of 50 (each with its fit), and the "see more" suggestions
   const picked = pickJobs(all, student, {
     type, level, setting, paid, posted, deadline, q, location, near, within, hide, include, exclude,
-    major: majorIgnored ? undefined : major, sort, page,
+    major: majorIgnored ? undefined : major, sort, page, addedSince,
   });
   // { jobs, total, more, suggestions } from pickJobs, plus your major and where it looked
   res.json({
@@ -358,6 +371,7 @@ export type Picks = {
   q: string; location: string; near: Where | null; within: number;
   hide: string[]; include: string[]; exclude: string[]; major?: string;
   sort?: string; page?: number;
+  addedSince?: number;   // only jobs ScoutSearch saved after this time (in milliseconds), see &added_since=
 };
 
 // "See more" suggestions, for when only a few jobs match (fewer than FEW):
@@ -417,6 +431,15 @@ export function pickJobs(open: OpenJobs, student: Student, f: Picks, useIndex = 
     if (f.setting && job.setting !== f.setting) return;
     if (f.paid && job.paid !== (f.paid === 'true')) return;
     if (postedSince && !(job.posted_at && Date.parse(job.posted_at) >= postedSince)) return;
+    // new since your last visit: saved by ScoutSearch after that time (whenever the company posted it).
+    // created_at is when the job's row was made, and a plain import or Refresh never changes it
+    // (import-runner.ts leaves it out of the upsert). A few rare cases still make a new row for a job
+    // we had before, so an old posting can count as new once: a company's own board taking over from
+    // an aggregator's copy (Adzuna, JSearch), or mergeSimilarJobs (job-sources/shared.ts) keeping a
+    // different copy of the same posting. An employer's job approved later keeps the time it was
+    // first sent, so it may never count as new. Carrying created_at over in those cases is a bigger
+    // change, left for later
+    if (f.addedSince !== undefined && !(typeof job.created_at === 'string' && Date.parse(job.created_at) > f.addedSince)) return;
     if (f.deadline === 'has' && !job.deadline) return;
     if (f.deadline === 'soon' && !(job.deadline && job.deadline <= soon)) return;
     if (f.q) {

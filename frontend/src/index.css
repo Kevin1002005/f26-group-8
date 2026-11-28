@@ -4458,6 +4458,36 @@ html:has(.feed-nav) :focus {
   cursor: progress;                 /* mouse turns into the "working" pointer */
 }
 
+/* ----- "3 new matches since your last visit" (plan item #23) ----- */
+/* A box at the top of Opportunities when jobs that fit your filters reached
+   ScoutSearch since you last opened it, with "Show only these" (NewMatches in
+   Discovery.jsx). The same white box as the question above it, with a blue
+   stripe down its left side, so it reads as news */
+.discovery-new {
+  display: flex;                    /* the words and the button side by side */
+  flex-wrap: wrap;                  /* the button drops under the words when there's no room */
+  align-items: center;              /* lined up in the middle */
+  justify-content: space-between;   /* words left, button right */
+  gap: 10px 20px;                   /* space between them: down, across */
+  padding: 12px 18px;               /* space inside: top/bottom, left/right */
+  background-color: var(--card);    /* the white of the other boxes */
+  border: 1px solid var(--line);    /* thin soft edge */
+  border-left: 4px solid var(--primary); /* the blue stripe (a picture only: the words say it's new) */
+  border-radius: var(--radius-box); /* the same rounded corners as the other boxes */
+}
+
+/* "3 new matches since your last visit on Nov 22." */
+.discovery-new-words {
+  margin: 0;
+  font-size: 14.5px;
+  color: var(--text);               /* navy (15.5:1 / 14.2:1) */
+}
+
+/* The number, in bold */
+.discovery-new-number {
+  font-weight: 800;
+}
+
 /* "Saved: you're in high school. ..." after a button was pressed */
 .discovery-level-message {
   font-size: 14px;                  /* smaller text, like Refresh's message */

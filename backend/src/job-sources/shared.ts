@@ -288,13 +288,22 @@ const MOST_LETTERS = { title: 300, organization: 200, location: 400, pay_text: 2
 const MOST_REQUIREMENTS = 50;
 const cut = (text: string, most: number) => (text.length > most ? text.slice(0, most).toWellFormed() : text);
 
+// A title is one line, so every kind of space or invisible control character in it (tabs,
+// line breaks, the rare "next line" character U+0085, file separators...) becomes one plain
+// space. Why: the database's grad-title rule (jobs.sql step 5) counts some of these as spaces
+// but NOT_FOR_OUR_STUDENTS below doesn't, so "Ph<next line>D Intern" would pass our check and
+// then fail the database's, and that fails the whole batch of 500 jobs.
+// With only plain spaces left, both checks read the same title.
+// (\p{...} means "any character of this kind"; the u at the end turns that on)
+const oneLine = (text: string) => text.replace(/[\p{White_Space}\p{Cc}]+/gu, ' ');
+
 // storableText for every text field of one row, plus the length limits above
 export function storableJob(job: ImportedJob): ImportedJob {
   const clean = (text: string | null, most: number) => (text === null ? null : cut(storableText(text), most));
   return {
     ...job,
     external_id: storableText(job.external_id),
-    title: cut(storableText(job.title), MOST_LETTERS.title),
+    title: cut(oneLine(storableText(job.title)), MOST_LETTERS.title),
     organization: cut(storableText(job.organization), MOST_LETTERS.organization),
     location: clean(job.location, MOST_LETTERS.location),
     pay_text: clean(job.pay_text, MOST_LETTERS.pay_text),

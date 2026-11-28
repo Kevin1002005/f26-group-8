@@ -12,6 +12,9 @@
 // the public job post) count too, besides the words in the post. Nothing about the student is
 // sent anywhere: this file runs on our server.
 
+// What a post says about grades, age, and cost, and a high schooler's grade (high-school.ts)
+import { factsOf, gradeOf, gradesIn, gradesInWords } from './high-school.js';
+
 // The words a job TITLE uses when it's in each field. The names are the same as the site's list
 // (frontend/src/data/majors.js): if you add a major there, add it here too.
 // A major that isn't here ("Other") uses the words the student typed.
@@ -172,6 +175,8 @@ export type Student = {
   experience: string[];    // words from the job titles on their resume
   home: string;            // their city as they wrote it ("Worcester, MA"), so a city typed without
                            // a state on Opportunities picks the one near them (places.ts)
+  grade: number | null;    // a high schooler's grade (6 to 12) from their class year (gradeOf in
+                           // high-school.ts), or null: not known, or a college student
 };
 
 // Builds a Student from their profile's data and their resume's data (either can be missing)
@@ -232,6 +237,7 @@ export function studentFrom(profileData: unknown, resumeData: unknown): Student 
     levelPicked: profile.level === 'high-school' || profile.level === 'college',
     experience: [...new Set(experience)].slice(0, MOST_EXPERIENCE_WORDS),
     home: text(profile.city).slice(0, 100),
+    grade: level === 'high-school' ? gradeOf(text(profile.classYear)) : null,
   };
 }
 
@@ -459,13 +465,26 @@ export function fitFor(job: FitJob, jobText: string, student: Student, has = (w:
 //            really names), plus the student's own skills that the post mentions. A skill a line
 //            already covers isn't repeated. The ones the post says are REQUIRED come first
 //   experience  the years of work experience the post asks for, when an AI read it (ai_years)
+//   grade    the grades it's for ("9th to 11th grade"), checked against a high schooler's grade
+//   age      the youngest age it takes, for a high schooler ("For ages 18 and up")
+//   cost     what a program costs to attend ("Costs $5,793", "Free to attend")
+// (grade, age, and cost are read from the post itself: high-school.ts)
 // It never says "you can't apply": the page reminds students it only knows their profile and
 // resume, and a stretch is still worth applying to.
 export type CheckStatus = 'have' | 'missing' | 'no' | 'check';
-export type CheckItem = { kind: 'level' | 'line' | 'skill' | 'experience'; text: string; status: CheckStatus; note?: string };
+export type CheckItem = { kind: 'level' | 'line' | 'skill' | 'experience' | 'grade' | 'age' | 'cost'; text: string; status: CheckStatus; note?: string };
 // the parts of a job the checklist reads: fitFor's, plus the lines under "What they're looking for"
-// and the description (as the post wrote them, upper/lower case and all)
-export type CheckJob = FitJob & { requirements?: string[] | null; description?: string | null };
+// and the description (as the post wrote them, upper/lower case and all), and the pay line
+export type CheckJob = FitJob & { requirements?: string[] | null; description?: string | null; pay_text?: unknown };
+
+// How a high schooler's grade compares with the grades a post is for (gradesIn in high-school.ts)
+function gradeCheck(student: Student, grades: number[]): { status: CheckStatus; note: string } {
+  const g = student.grade;
+  if (g === null) return { status: 'check', note: 'Add your class year on My info, and this gets checked for you' };
+  if (grades.includes(g)) return { status: 'have', note: `You're in ${g}th grade` };
+  if (g < Math.min(...grades)) return { status: 'missing', note: `You're in ${g}th grade, so this one is for later` };
+  return { status: 'no', note: `It's for younger students (you're in ${g}th grade)` };
+}
 // at most this many lines: the most a job can have (MOST_REQUIREMENTS in job-sources/shared.ts),
 // so no line of the post goes missing from the pop-up. And at most 8 skills (the AI gives up to 8),
 // so the list stays readable
@@ -578,6 +597,27 @@ export function checklistFor(job: CheckJob, student: Student, has: (w: string) =
         note: `${quote ? `The post says "${quote}". ` : ''}From an AI reading of the post. Internships, part-time jobs, and projects may count, so check its wording` });
   }
 
+  // 1c. for a high schooler: the grades the post is for (unless one of its requirement lines says
+  // it: that line is checked below instead) and the youngest age it takes. And for anyone: what a
+  // program costs to attend. All read from the post itself (high-school.ts)
+  const facts = factsOf(job);
+  const highSchooler = student.level === 'high-school';
+  const gradeLine = (line: string) => highSchooler && gradesIn(line) !== null;
+  if (highSchooler && facts.grades && !(job.requirements ?? []).some((l) => typeof l === 'string' && gradeLine(l))) {
+    items.push({ kind: 'grade', text: `For ${gradesInWords(facts.grades)}`, ...gradeCheck(student, facts.grades) });
+  }
+  if (highSchooler && facts.age !== null) {
+    items.push({ kind: 'age', text: `For ages ${facts.age} and up`, status: 'check',
+      note: facts.age >= 18 ? 'You may be under 18 now, so check the post before you apply' : 'Check that you\'ll be old enough when it starts' });
+  }
+  if (facts.cost !== null) {
+    const aid = typeof job.pay_text === 'string' && /\baid\b|scholarship/i.test(job.pay_text);
+    items.push(facts.cost === 0
+      ? { kind: 'cost', text: 'Free to attend', status: 'have' }
+      : { kind: 'cost', text: `Costs $${facts.cost.toLocaleString('en-US')} to attend`, status: 'check',
+        note: aid ? 'It offers financial aid: check its page for how to ask' : 'Check its page for financial aid or scholarships' });
+  }
+
   // ----- the skills -----
   const noSkillsYet = student.skills.length === 0;
   // how a skill the post names compares with the student's (compareSkill and nearSkill, above)
@@ -620,6 +660,12 @@ export function checklistFor(job: CheckJob, student: Student, has: (w: string) =
   const covered = new Set<string>();   // skills a line named (lower case), so they aren't listed twice
   const lines = (job.requirements ?? []).filter((l): l is string => typeof l === 'string' && l.trim() !== '').slice(0, MOST_CHECK_LINES);
   for (const line of lines) {
+    // a line about which grades it's for, for a high schooler: checked against their grade
+    const grades = highSchooler ? gradesIn(line) : null;
+    if (grades) {
+      items.push({ kind: 'grade', text: line, ...gradeCheck(student, grades) });
+      continue;
+    }
     const lower = line.toLowerCase();
     // a line about what you study, and whether it names the student's major
     const degreeLine = DEGREE_LINE.test(line);

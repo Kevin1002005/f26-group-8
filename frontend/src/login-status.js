@@ -115,7 +115,8 @@ function forgetLogin() {
 }
 
 // Deletes this browser's copies of one account's things (every saved item whose
-// name ends in ":<id>": profile, resume, tracker, hidden companies). The account
+// name ends in ":<id>": profile, resume, tracker, hidden companies, when you
+// last visited Opportunities, in localStorage and in this tab's sessionStorage). The account
 // itself keeps them. Log out and Delete my account both run this, so on a shared
 // computer the next person can't read yours, even in the browser's developer tools.
 // keepUnsent (Log out): changes made offline that haven't reached the account yet
@@ -139,6 +140,16 @@ export function forgetAccountCopies(id, { keepUnsent = false } = {}) {
         }
     } catch {
         // storage is off (or a saved item is broken): there's nothing more to remove
+    }
+    // This tab's own copies too (sessionStorage only lasts while the tab is open,
+    // but the next person can use the same tab): like the start of your visit to
+    // Opportunities (data/last-visit.js)
+    try {
+        for (const key of Object.keys(sessionStorage)) {
+            if (key.startsWith('scoutsearch-') && key.endsWith(':' + id)) sessionStorage.removeItem(key);
+        }
+    } catch {
+        // storage is off: there's nothing to remove
     }
 }
 

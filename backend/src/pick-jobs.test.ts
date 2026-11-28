@@ -174,3 +174,21 @@ test('high school or college: the choice on the profile wins over the guess from
   // anything else is ignored, and the guess is used
   assert.equal(studentFrom({ school: 'Revere High School', level: 'grad-school' }, null).level, 'high-school');
 });
+
+test('addedSince (new since your last visit, #23): only jobs ScoutSearch saved after that time, with the other filters too', () => {
+  const lastVisit = Date.parse('2026-11-22T12:00:00Z');
+  const list = [
+    job('Finance Intern', 'Worcester, MA', [], { created_at: '2026-11-21T09:00:00Z' }),   // before the visit
+    job('Audit Intern', 'Worcester, MA', [], { created_at: '2026-11-23T09:00:00Z', posted_at: '2026-10-01T00:00:00Z' }), // new here, posted long ago
+    job('Tax Intern', 'Worcester, MA', [], { created_at: '2026-11-22T12:00:01Z' }),       // a second after
+    job('Software Engineer Intern', 'Worcester, MA', ['Computer Science'], { created_at: '2026-11-24T09:00:00Z' }), // new, not finance
+    job('Accounting Intern', 'Worcester, MA', [], { created_at: null }),                  // no time: not counted as new
+  ];
+  const picked = pick(list, finance, picks({ addedSince: lastVisit, major: 'only' }));
+  assert.deepEqual(picked.jobs.map((j) => j.title), ['Audit Intern', 'Tax Intern']);
+  assert.equal(picked.total, 2);
+  // without it, every job that fits shows
+  assert.equal(pick(list, finance, picks({ major: 'only' })).total, 4);
+  // the slow way (no word index) gives the same answer
+  assert.deepEqual(pick(list, finance, picks({ addedSince: lastVisit, major: 'only' }), false).jobs.map((j) => j.title), ['Audit Intern', 'Tax Intern']);
+});

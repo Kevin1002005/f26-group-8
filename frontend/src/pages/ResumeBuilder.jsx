@@ -50,6 +50,9 @@ import { copyProfileToResume, copyResumeToProfile } from '../data/profile-resume
 // Your profile (latestProfile asks the server if it hasn't answered yet), and an
 // empty one to compare it with, for "Start my resume" (data/profile.js)
 import { emptyProfile, latestProfile } from '../data/profile.js';
+// Who's logged in, read before waiting for the server in "Start my resume", so
+// your profile only goes onto YOUR resume (login-status.js)
+import { loggedInId } from '../login-status.js';
 // Your account's email, which also goes on a new resume, like in the welcome guide
 import { useCurrentUser } from '../use-current-user.js';
 
@@ -533,9 +536,12 @@ function ResumeBuilder() {
     // pressed is gone) (WCAG)
     async function startMyResume() {
         setMessage('Starting your resume...');
-        const profile = await latestProfile();
+        // whose: read now, before waiting for the server. If you log out and
+        // someone else logs in meanwhile, your profile isn't put on their resume
+        const account = loggedInId();
+        const profile = await latestProfile(account);
         // .catch: if it can't be filled in (no internet), you still get an empty one
-        if (profile) await copyProfileToResume(emptyProfile, profile, me.email).catch(() => {});
+        if (profile) await copyProfileToResume(emptyProfile, profile, me.email, account).catch(() => {});
         setResume(loadResume() || blankResume);
         setShowingExample(false);
         setView('edit');

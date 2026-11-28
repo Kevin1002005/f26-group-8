@@ -94,6 +94,10 @@ export function readAccountItem(name, id = loggedInId()) {
 // Remembers who just logged in. Log in, Sign up, and Reset password run this
 // with the id Supabase gives back (session.user.id)
 export function markLoggedIn(userId) {
+    // Someone else was logged in here and didn't log out (Sign up or Log in over
+    // their login): their copies go, like on Log out, so the next person can't read them
+    const before = loggedInId();
+    if (before && before !== userId) forgetAccountCopies(before, { keepUnsent: true });
     idInMemory = userId;
     try {
         localStorage.setItem(storageKey, userId);
@@ -180,11 +184,15 @@ export async function markLoggedOut() {
 // - INITIAL_SESSION with no session: the site just opened, we thought you were
 //   logged in, but Supabase has no login for you anymore
 // Either way, forget it, so the login guard sends you to Log in instead of
-// showing pages that can't load your things.
+// showing pages that can't load your things. And delete this browser's copies
+// of that account's things, the same as Log out does (a login that ran out on a
+// shared computer must not leave them behind for the next person)
 if (supabase) {
     supabase.auth.onAuthStateChange((event, session) => {
         const loginEnded = event === 'SIGNED_OUT' || (event === 'INITIAL_SESSION' && !session);
         if (loginEnded && isLoggedIn()) {
+            // whose copies to delete: read it before forgetting the login
+            forgetAccountCopies(loggedInId(), { keepUnsent: true });
             forgetLogin();
         }
     });
@@ -194,8 +202,13 @@ if (supabase) {
 // tells this tab with a "storage" event (event.key null = everything was cleared)
 window.addEventListener('storage', (event) => {
     if (event.key === storageKey || event.key === null) {
+        // who was logged in here before (this tab's memory, or the old saved value)
+        const before = idInMemory ?? (event.oldValue && event.oldValue !== 'yes' ? event.oldValue : null);
         // The other tab's answer wins over this tab's copy in memory
         idInMemory = event.newValue && event.newValue !== 'yes' ? event.newValue : null;
+        // That account isn't logged in here anymore: the other tab already deleted its
+        // copies in localStorage, but this tab's own (sessionStorage) are only here
+        if (before && before !== idInMemory) forgetAccountCopies(before, { keepUnsent: true });
         tellListeners();
     }
 });

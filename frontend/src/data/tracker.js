@@ -33,7 +33,7 @@ import { useEffect, useSyncExternalStore } from "react";
 import { api, canRetry } from "../api.js";
 // accountKey and readAccountItem keep each account's list apart on a shared
 // computer (login-status.js). loggedInId says whose list it is right now
-import { accountKey, loggedInId, readAccountItem, useLoggedInId } from "../login-status.js";
+import { accountKey, forgetAccountCopies, loggedInId, readAccountItem, useLoggedInId } from "../login-status.js";
 // The "GL" initials for a company's square logo
 import { initialsOf } from "./opportunities.js";
 
@@ -489,6 +489,16 @@ function withOutbox(items, outbox) {
   return list;
 }
 
+// The account logged out (or someone else logged in) while a sync was waiting
+// for the server. Log out kept this browser's tracker only if changes hadn't
+// reached the account yet; the ones that just got there may have been the last,
+// so delete what isn't needed anymore (an outbox that still has changes stays,
+// to be sent the next time they log in here). Then stop: "done"
+function loggedOutMeanwhile(account) {
+  forgetAccountCopies(account, { keepUnsent: true });
+  return "done";
+}
+
 // One round of syncing. Gives back "done", "offline" (try again later), or
 // "more" (changes were made meanwhile: go again right away)
 async function syncOnce(account) {
@@ -505,7 +515,9 @@ async function syncOnce(account) {
 
   // 2. Send the outbox. If the server can't be reached, stop here: this device
   //    keeps showing its own list
-  if (!(await sendOutbox(account))) {
+  const sent = await sendOutbox(account);
+  if (loggedInId() !== account) return loggedOutMeanwhile(account);
+  if (!sent) {
     setStatus(account, { state: "offline" });
     return "offline";
   }
@@ -523,6 +535,9 @@ async function syncOnce(account) {
     setStatus(account, { problem: "Your account's list couldn't be loaded: " + error.message });
     return "done";
   }
+  // Logged out (or someone else logged in) while the list was on its way:
+  // writing it here would put your list back in this browser after Log out
+  if (loggedInId() !== account) return loggedOutMeanwhile(account);
   const rows = Array.isArray(answer.applications) ? answer.applications : [];
   writeSaved(serverIdsName, account, Object.fromEntries(rows.map((row) => [itemFromRow(row).id, row.id])));
   // Changes made while the list was on its way: show them on top, send them next

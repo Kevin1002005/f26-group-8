@@ -33,6 +33,9 @@ import { reloadProfile, saveProfile, useMyProfile } from "../data/profile.js";
 // Copies what you changed (name, city, school, skills) into your resume too
 // (data/profile-resume-sync.js)
 import { copyProfileToResume } from "../data/profile-resume-sync.js";
+// Who's logged in, read before saving, so the resume copy goes to the same
+// account even if someone logs out meanwhile (login-status.js)
+import { loggedInId } from "../login-status.js";
 // The name on your account, to fill in the Name box if your profile has none yet
 import { useCurrentUser } from "../use-current-user.js";
 
@@ -171,10 +174,13 @@ function EditProfile() {
     setMessage("");
     setSavedMessage("");
     try {
-      await saveProfile(shown);
+      // whose: read now, before waiting for the server
+      const account = loggedInId();
+      await saveProfile(shown, false, account);
       // Then the same changes on your resume (if that doesn't work, your
-      // details are still saved)
-      await copyProfileToResume(profile.data, shown, me.email).catch(() => {});
+      // details are still saved). Only on YOUR resume: if you logged out and
+      // someone else logged in meanwhile, it's skipped
+      await copyProfileToResume(profile.data, shown, me.email, account).catch(() => {});
       setSavedMessage("Saved.");
     } catch (error) {
       setMessage("Couldn't save your changes: " + error.message);

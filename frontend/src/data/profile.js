@@ -18,6 +18,12 @@
 //   profile.needsGuide  true if you haven't finished or skipped the welcome guide
 //   await saveProfile(data)          saves it (throws an Error with a message if it can't)
 //   await saveProfile(data, true)    ...and marks the welcome guide as done
+//
+// Whose: every function here works for the account that was logged in when it
+// STARTED (or the one you pass in). If that account logs out (or someone else
+// logs in) while it waits for the server, nothing is kept in this browser and
+// nothing goes to the other person's account. Pages that wait for something
+// first and THEN save pass the account they read before waiting (security audit run-5)
 
 // useSyncExternalStore lets a page redraw when something outside React changes
 // (here: the server's answer). useEffect asks the server after the page shows up
@@ -129,8 +135,11 @@ function askServer(account) {
             // (Without this, a wrong answer would look like "no profile yet",
             // and would send everyone to the welcome guide)
             if (typeof answer?.profile !== 'object') throw new Error('Not an answer from our backend');
+            // Logged out (or someone else logged in) while it was on its way:
+            // keep nothing, or Log out's cleanup would be undone
+            if (loggedInId() !== account) return;
             keepCopy(account, answer.profile);
-            if (loggedInId() === account) update({ account: account, row: answer.profile, state: 'ready' });
+            update({ account: account, row: answer.profile, state: 'ready' });
         })
         .catch(() => {
             // Couldn't reach it (or it said no): keep showing this browser's copy
@@ -149,14 +158,14 @@ export function reloadProfile() {
 // Your newest profile (filled in like profile.data), for code that changes just
 // one part of it and saves the rest as it is (profile-resume-sync.js does, when
 // you change your resume). If the server hasn't answered yet this visit, it asks
-// first. Gives back null if your profile isn't known at all
-export async function latestProfile() {
-    const account = loggedInId();
-    if (!account) return null;
+// first. Gives back null if your profile isn't known at all, or if account
+// (whose: the one logged in now, unless you pass one) isn't logged in anymore
+export async function latestProfile(account = loggedInId()) {
+    if (!account || loggedInId() !== account) return null;
     if (snapshotFor(account).state !== 'ready') {
         try {
             const answer = await api('/student-profile/me', { asUser: account });
-            if (typeof answer?.profile === 'object') {
+            if (typeof answer?.profile === 'object' && loggedInId() === account) {
                 keepCopy(account, answer.profile);
                 update({ account: account, row: answer.profile, state: 'ready' });
             }
@@ -164,15 +173,19 @@ export async function latestProfile() {
             // Can't reach it: use this browser's copy, if there is one
         }
     }
+    // Logged out (or someone else logged in) while it asked: this profile isn't
+    // the logged-in person's, so don't hand it to code that would save it for them
+    if (loggedInId() !== account) return null;
     const snapshot = snapshotFor(account);
     return snapshot.state === 'ready' || snapshot.row ? fillProfile(snapshot.row?.data) : null;
 }
 
 // Saves the whole profile to your account. finished: true also marks the
 // welcome guide as done. Gives back the saved profile, or throws an Error
-// whose message can be shown on the page
-export async function saveProfile(data, finished = false) {
-    const account = loggedInId();
+// whose message can be shown on the page. account is whose profile it is (the one
+// logged in now, unless you pass one): it's only sent if that account is still
+// the one logged in (asUser), so it can never land in someone else's
+export async function saveProfile(data, finished = false, account = loggedInId()) {
     const answer = await api('/student-profile/me', {
         method: 'PUT',
         body: JSON.stringify({ data: data, finished: finished }),
@@ -182,8 +195,12 @@ export async function saveProfile(data, finished = false) {
     if (!answer?.profile || typeof answer.profile !== 'object') {
         throw new Error("Couldn't reach the server. Try again in a minute.");
     }
-    keepCopy(account, answer.profile);
-    update({ account: account, row: answer.profile, state: 'ready' });
+    // It reached the account. But if they logged out while it was on its way,
+    // this browser keeps no copy (Log out already deleted it)
+    if (loggedInId() === account) {
+        keepCopy(account, answer.profile);
+        update({ account: account, row: answer.profile, state: 'ready' });
+    }
     return answer.profile;
 }
 

@@ -11,6 +11,8 @@
 //                 of counting it as failed, so a missing key doesn't make every scheduled run "fail"
 // By hand: npm run import-jobs -- --quick   (the -- passes the option through npm)
 import { runImport, refreshSources, SOURCES, keysSet } from './import-runner.js';
+// how many older jobs the AI reads again per run (AI_RETAG_PER_RUN, ai-tags.ts)
+import { retagPerRun } from './ai-tags.js';
 
 const options = process.argv.slice(2);
 // a mistyped option ("--quik") stops here, instead of quietly running everything
@@ -27,7 +29,8 @@ if (options.includes('--skip-unset')) {
   names = names.filter((name) => !unset.includes(name));
 }
 
-const everythingWorked = await runImport(names);
+// (this runs on its own computer, GitHub's or yours, so it can also read older jobs again)
+const everythingWorked = await runImport(names, retagPerRun());
 
 // a non-zero exit code tells the terminal (or the schedule) that something went wrong
 if (!everythingWorked) {

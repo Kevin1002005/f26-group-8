@@ -332,8 +332,11 @@ async function closeOldJobs(name: string, closeBefore: string, keepOpen?: Source
 
 // Runs the sources (all of them, or only the ones named), one at a time, so the log stays
 // readable and one failing source doesn't stop the rest. Then the AI tags the new jobs
-// (ai-tags.ts; that part never fails the run: tags are extra). Gives back true if every source worked
-export async function runImport(names?: ImportedJob['source'][]): Promise<boolean> {
+// (ai-tags.ts; that part never fails the run: tags are extra). Gives back true if every source worked.
+// retagUpTo: how many older jobs the AI reads again too (ai-tags.ts AI_TAGS_VERSION). Only the
+// scheduled import passes it (import-jobs.ts): Refresh runs inside the website's own small
+// server, so it only tags new jobs
+export async function runImport(names?: ImportedJob['source'][], retagUpTo = 0): Promise<boolean> {
   let everythingWorked = true;
   for (const source of SOURCES) {
     if (names && !names.includes(source.name)) continue;
@@ -347,6 +350,6 @@ export async function runImport(names?: ImportedJob['source'][]): Promise<boolea
     }
     if (!worked) everythingWorked = false;
   }
-  await tagNewJobs();
+  await tagNewJobs(retagUpTo);
   return everythingWorked;
 }

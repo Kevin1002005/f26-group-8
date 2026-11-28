@@ -15,10 +15,13 @@
 //   AI_BASE_URL      the service (default: Google's Gemini, free tier)
 //   AI_MODEL         the model (default: gemini-3.5-flash-lite)
 //   AI_JOBS_PER_RUN  how many jobs to tag per run (default 100, so a run uses about 10 requests)
+//   AI_TIMEOUT_MS    how long to wait for one answer before giving up (default 60000 = 1 minute)
 // For Groq instead: AI_BASE_URL=https://api.groq.com/openai/v1 and AI_MODEL=llama-3.1-8b-instant
 import { randomBytes } from 'node:crypto';
 import { supabase } from './db.js';
 import { MAJOR_WORDS, mentions } from './fit.js';
+// readCapped reads an answer but stops if it's too big (job-sources/shared.ts)
+import { readCapped } from './job-sources/shared.js';
 
 // A number setting from secrets.env, or the default if it's missing or empty. (An empty line
 // like "AI_JOBS_PER_RUN=" gives the text "", and Number("") is 0, which would switch tagging off)
@@ -34,9 +37,36 @@ const JOBS_PER_REQUEST = 10;
 const MOST_LETTERS = 1500;   // of each description (the start says the most, and it keeps requests small)
 // the free tiers allow about 15 requests a minute, so we wait between requests (tests set AI_WAIT_MS=0)
 const WAIT_MS = numberSetting('AI_WAIT_MS', 4500, 60_000);
+// how long one answer may take (tests set less, so a "slow" post doesn't make them wait a minute)
+const TIMEOUT_MS = numberSetting('AI_TIMEOUT_MS', 60_000, 120_000);
+// The most the AI may write back: about 1,000 "tokens" (pieces of words) per post. A normal
+// answer is far less (a few majors and skills); without a limit, a post that tricks the AI into
+// writing on and on could keep a request going until it times out
+const MOST_TOKENS_PER_POST = 1000;
+// the most of its answer we read (a normal answer for 10 posts is a few thousand letters)
+const MOST_ANSWER_BYTES = 1_000_000;
+// requests that fail one after another before a run stops (the AI service is probably down,
+// so the rest wait for the next run instead of using up requests)
+const MOST_FAILURES_IN_A_ROW = 3;
 
 const DEFAULT_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta/openai';
 const DEFAULT_MODEL = 'gemini-3.5-flash-lite';
+
+// The key goes to AI_BASE_URL with every request, so it must be an https address: a mistyped
+// "http://" would send it unencrypted. (http is allowed only for this computer itself, which
+// the developer tests use for a stand-in AI service)
+function isSafeAddress(base: string): boolean {
+  try {
+    const url = new URL(base);
+    return url.protocol === 'https:' || (url.protocol === 'http:' && (url.hostname === 'localhost' || url.hostname === '127.0.0.1'));
+  } catch {
+    return false;
+  }
+}
+
+// An error's message for the log (only ever "HTTP 503", "the answer is too big", and the
+// like: never the key, which is only in the request's headers)
+const describe = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
 type JobToTag = { id: string; title: string; organization: string; description: string | null; requirements: string[] | null };
 type Tags = { majors: string[]; skills: string[] };
@@ -72,6 +102,10 @@ export async function tagNewJobs(): Promise<number> {
     return 0;
   }
   const base = (process.env.AI_BASE_URL || DEFAULT_BASE_URL).replace(/\/+$/, '');   // without a / on the end
+  if (!isSafeAddress(base)) {
+    console.error('ai tags: skipped (AI_BASE_URL has to start with https://)');
+    return 0;
+  }
   const model = process.env.AI_MODEL || DEFAULT_MODEL;
   const perRun = numberSetting('AI_JOBS_PER_RUN', 100, 1000);
 
@@ -99,6 +133,9 @@ export async function tagNewJobs(): Promise<number> {
     let anyAnswerRead = false;
     // jobs asked about on their own whose answer still couldn't be read (see after the loop)
     const unreadable: JobToTag[] = [];
+    // requests that failed one after another, and the jobs that failed alone among them
+    let failuresInARow = 0;
+    let failedInARow: JobToTag[] = [];
     while (queue.length > 0) {
       const group = queue.shift()!;
       if (requests > 0) await new Promise((done) => setTimeout(done, WAIT_MS));
@@ -108,17 +145,30 @@ export async function tagNewJobs(): Promise<number> {
         tags = await askAi(base, key, model, group);
       } catch (err) {
         const status = err instanceof AiError ? err.status : 0;
-        if (status === 400 || status === 413 || status === 422) {
-          // the service refused THIS request (one post it won't take, or too long):
-          // handled like an answer we can't read, below, so one odd post can't stop every run
-          tags = new Map();
-        } else {
-          // usually "HTTP 429": today's free requests are used up. The rest wait for the next run
-          console.error('ai tags: the AI service failed, stopping for now:', err instanceof Error ? err.message : err);
+        if (status === 429 || status === 401 || status === 403) {
+          // 429: today's free requests are used up. 401 or 403: the key is wrong or not allowed.
+          // Every other request would fail the same way, so the rest wait for the next run
+          console.error('ai tags: the AI service said no, stopping for now:', describe(err));
           break;
         }
+        // Anything else: the service refused THIS request (400, too long), broke (500s), took
+        // too long, or sent something that isn't JSON. One odd post can cause any of those, so
+        // it's handled like an answer we can't read, below: the jobs are asked about one at a
+        // time, so the others still get their tags. (Before, this stopped the run, and the same
+        // post came first again in every later run, so tagging never got past it: security audit run-5)
+        console.error('ai tags: a request failed:', describe(err));
+        tags = new Map();
       }
       if (tags.size === 0) {
+        failuresInARow++;
+        if (failuresInARow >= MOST_FAILURES_IN_A_ROW) {
+          // several in a row: the AI service itself is probably down. Stop, and don't count the
+          // jobs that failed in this streak as unreadable: they're tried again next run
+          console.error(`ai tags: ${failuresInARow} requests in a row failed, stopping for now`);
+          const streak = new Set(failedInARow);
+          unreadable.splice(0, unreadable.length, ...unreadable.filter((job) => !streak.has(job)));
+          break;
+        }
         // an answer we couldn't read at all. Maybe one odd post confused it, so ask about
         // these jobs again one at a time, so the others still get their tags
         if (group.length > 1) {
@@ -126,19 +176,31 @@ export async function tagNewJobs(): Promise<number> {
           queue.unshift(...group.map((job) => [job]));
         } else {
           unreadable.push(group[0]!);
+          failedInARow.push(group[0]!);
         }
         continue;
       }
+      failuresInARow = 0;
+      failedInARow = [];
       anyAnswerRead = true;
-      if (!(await saveTags(group, tags))) break;
-      tagged += group.length;
+      // Each job with an answer gets its tags. A job the answer left out is asked about again on
+      // its own (before, it was saved with no tags, so a post that talked the AI into skipping the
+      // others in its request took their tags away for good: security audit run-5)
+      const answered = group.flatMap((job, i) => {
+        const t = tags.get(i + 1);
+        return t ? [{ job: job, tags: t }] : [];
+      });
+      const left = group.filter((_, i) => !tags.has(i + 1));
+      if (!(await saveTags(answered))) break;
+      tagged += answered.length;
+      queue.push(...left.map((job) => [job]));
     }
 
     // a job whose answer couldn't be read even on its own gets empty tags, so it isn't asked
     // about forever. But only if other answers this run were fine: if NONE could be read, the
     // problem is probably the AI service or AI_MODEL, not the posts, so they wait for a later run
     if (unreadable.length > 0 && anyAnswerRead) {
-      if (await saveTags(unreadable, new Map())) tagged += unreadable.length;
+      if (await saveTags(unreadable.map((job) => ({ job: job, tags: { majors: [], skills: [] } })))) tagged += unreadable.length;
       console.error(`ai tags: couldn't read the AI's answer for ${unreadable.length} job(s) even on their own; they get no tags`);
     } else if (unreadable.length > 0) {
       console.error('ai tags: couldn\'t read the AI\'s answer at all, so nothing was saved (is AI_MODEL right?). They\'ll be tried again next run');
@@ -152,14 +214,12 @@ export async function tagNewJobs(): Promise<number> {
 }
 
 
-// Saves tags for a group of jobs (tags: post number -> tags). A job the AI skipped gets empty
-// tags, so it isn't asked about forever. Gives back false if the database said no.
+// Saves each job's tags. Gives back false if the database said no.
 // A skill is kept only if the job's OWN post names it: the AI reads several posts at once, and
 // a post with instructions in it could otherwise give the other jobs made-up skills
-async function saveTags(group: JobToTag[], tags: Map<number, Tags>): Promise<boolean> {
+async function saveTags(answered: { job: JobToTag; tags: Tags }[]): Promise<boolean> {
   const now = new Date().toISOString();
-  const results = await Promise.all(group.map((job, i) => {
-    const t = tags.get(i + 1) ?? { majors: [], skills: [] };
+  const results = await Promise.all(answered.map(({ job, tags: t }) => {
     const own = [job.title, job.organization, job.description ?? '', ...(job.requirements ?? [])].join(' ').toLowerCase();
     const skills = t.skills.filter((skill) => mentions(own, skill));
     return supabase.from('jobs').update({ ai_majors: t.majors, ai_skills: skills, ai_tagged_at: now }).eq('id', job.id);
@@ -199,15 +259,29 @@ async function askAi(base: string, key: string, model: string, jobs: JobToTag[])
         { role: 'system', content: instructions(code) },
         { role: 'user', content: posts },
       ],
+      // the most it may write back (see MOST_TOKENS_PER_POST), and no "creativity":
+      // labeling should give the same answer every time
+      max_tokens: MOST_TOKENS_PER_POST * jobs.length,
+      temperature: 0,
     }),
-    signal: AbortSignal.timeout(60_000),
+    signal: AbortSignal.timeout(TIMEOUT_MS),
     // never follow a redirect: the key is in the request, and it should only ever go to AI_BASE_URL
     redirect: 'error',
   });
   // only the status code is printed: never the key
   if (!res.ok) throw new AiError(res.status);
-  const answer = (await res.json()) as { choices?: { message?: { content?: unknown } }[] };
-  return readTags(answer.choices?.[0]?.message?.content, jobs.length);
+  // Read at most MOST_ANSWER_BYTES. An answer that isn't JSON is one we can't read (an empty
+  // list): the caller then asks about the posts one at a time
+  let answer: { choices?: { message?: { content?: unknown }; finish_reason?: unknown }[] };
+  try {
+    answer = JSON.parse(await readCapped(res, MOST_ANSWER_BYTES));
+  } catch (err) {
+    if (err instanceof Error && err.message === 'the answer is too big') throw err;
+    return new Map();
+  }
+  // it hit the limit and stopped in the middle: whatever it finished is still read below
+  if (answer?.choices?.[0]?.finish_reason === 'length') console.error('ai tags: an answer was cut off at the size limit');
+  return readTags(answer?.choices?.[0]?.message?.content, jobs.length);
 }
 
 

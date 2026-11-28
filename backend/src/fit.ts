@@ -238,12 +238,42 @@ export function studentFrom(profileData: unknown, resumeData: unknown): Student 
 // The parts of a job fitFor looks at. text is the job's title, company, description, and
 // requirements together, in lower case
 // ai_majors and ai_skills are the job's AI tags (empty, or missing, until it's been tagged),
-// and ai_tagged_at is when the AI read it (null until then)
+// and ai_tagged_at is when the AI read it (null until then). ai_years (with the post's own words,
+// ai_years_quote) and ai_must_skills are what it read about the post's requirements (jobs.sql
+// step 10; checked against the post in post-reading.ts). null or missing = the post doesn't say
 export type FitJob = {
   title: string; type: string; level: string; setting: string | null; paid: boolean | null; location: string | null;
   ai_majors?: string[] | null; ai_skills?: string[] | null; ai_tagged_at?: string | null;
+  ai_years?: number | null; ai_years_quote?: string | null; ai_must_skills?: string[] | null;
 };
 export type Fit = { score: number | null; reasons: string[]; majorMatch: boolean };
+
+// How a skill a post names compares with a student's skills (Best fit and "Can I apply?" both use it):
+//   'have'  the same skill (whatever its upper/lower case)
+//   'near'  one of theirs is a word inside it, or it's a word inside one of theirs: "Excel" and
+//           "Microsoft Excel". Probably the same, but not for sure
+//   'lack'  not on their profile or resume
+// (near needs 3 letters or more, so "C" isn't near "Objective C")
+// nearSkill gives back the student's skill that's near it, or undefined
+export function nearSkill(student: Student, skill: string): string | undefined {
+  return student.skills.find((m) => m.length >= 3 && skill.length >= 3
+    && (mentions(skill.toLowerCase(), m.toLowerCase()) || mentions(m.toLowerCase(), skill.toLowerCase())));
+}
+export function compareSkill(student: Student, skill: string): 'have' | 'near' | 'lack' {
+  if (student.skills.some((s) => s.toLowerCase() === skill.toLowerCase())) return 'have';
+  return nearSkill(student, skill) ? 'near' : 'lack';
+}
+
+// The job's must-have skills (ai_must_skills), each once, as text
+function mustSkillsOf(job: FitJob): string[] {
+  const seen = new Set<string>();
+  return (job.ai_must_skills ?? []).filter((s): s is string => typeof s === 'string' && s.trim() !== '' && !seen.has(s.toLowerCase()) && Boolean(seen.add(s.toLowerCase())));
+}
+// A job counts as asking for work experience when the AI read 1 or more years in its post
+// (null or missing: it doesn't say, so it's never hidden for it)
+export function asksForExperience(job: FitJob): boolean {
+  return typeof job.ai_years === 'number' && job.ai_years >= 1;
+}
 
 // The majors a job title names (MAJOR_WORDS), for fitsMajor. An engineering title only names
 // engineering majors (ENGINEERING_TITLE above). Kept per title, since every request asks about
@@ -296,29 +326,59 @@ export function fitFor(job: FitJob, jobText: string, student: Student, has = (w:
   // [points, reason]: the reasons are sorted by points at the end
   const reasons: [number, string][] = [];
 
-  // major (30): the title names it, or the AI read the post as it (fitsMajor)
+  // major (30): the title names it, or the AI read the post as it (fitsMajor).
+  // For a high schooler it's a major they're THINKING about: a job in it gets a 15-point bonus,
+  // but a job in another field isn't marked down for it (the points only count when it fits), so
+  // they can explore anything (owner's choice, 2026-11-28)
   let majorMatch = false;
   if (student.majorWords.length > 0) {
-    possible += 30;
+    const highSchool = student.level === 'high-school';
+    if (!highSchool) possible += 30;
     const { fits, word } = fitsMajor(job, student.major, student.majorWords);
     if (fits) {
-      earned += 30;
       majorMatch = true;
-      reasons.push([30, word ? `Fits your major (${student.major}): the title says "${word}"` : `Fits your major (${student.major}), from an AI reading of the post`]);
+      if (highSchool) {
+        possible += 15;
+        earned += 15;
+        reasons.push([15, `Matches the major you're thinking about (${student.major})`]);
+      } else {
+        earned += 30;
+        reasons.push([30, word ? `Fits your major (${student.major}): the title says "${word}"` : `Fits your major (${student.major}), from an AI reading of the post`]);
+      }
     }
   }
 
-  // skills (25): 10 for one, 20 for two, 25 for three or more
+  // skills (25)
   if (student.skills.length > 0) {
     possible += 25;
-    // a skill the post mentions, or one the AI found in it (written a bit differently, like "JS")
-    const aiSkills = new Set((job.ai_skills ?? []).map((s) => s.toLowerCase()));
-    const found = student.skills.filter((s) => has(s) || aiSkills.has(s.toLowerCase()));
-    if (found.length > 0) {
-      const points = Math.min(25, found.length * 10);
+    const must = mustSkillsOf(job);
+    if (must.length >= 2) {
+      // The post says which skills it REQUIRES (the AI read them, and post-reading.ts checked that
+      // the post names each one): the points are how many of those the student has, out of 25.
+      // A close one ("Microsoft Excel" for "Excel") counts half. Only with 2 or more must-haves:
+      // with one, having it would be "all of them", which is too easy for a post to fake
+      const have = must.filter((s) => compareSkill(student, s) === 'have');
+      const near = must.filter((s) => compareSkill(student, s) === 'near');
+      const points = Math.round((25 * (have.length + 0.5 * near.length)) / must.length);
       earned += points;
-      const shown = found.slice(0, 3).join(', ') + (found.length > 3 ? `, and ${found.length - 3} more` : '');
-      reasons.push([points, `Mentions ${shown} from your skills`]);
+      const theirs = [...have, ...near];
+      if (theirs.length > 0) {
+        const shown = theirs.slice(0, 3).join(', ') + (theirs.length > 3 ? `, and ${theirs.length - 3} more` : '');
+        reasons.push([points, theirs.length === must.length
+          ? `You have all ${must.length} of this job's must-have skills (${shown}), from an AI reading of the post`
+          : `You have ${theirs.length} of this job's ${must.length} must-have skills (${shown}), from an AI reading of the post`]);
+      }
+    } else {
+      // otherwise: 10 for one skill the post mentions, 20 for two, 25 for three or more.
+      // A skill the post mentions, or one the AI found in it (written a bit differently, like "JS")
+      const aiSkills = new Set((job.ai_skills ?? []).map((s) => s.toLowerCase()));
+      const found = student.skills.filter((s) => has(s) || aiSkills.has(s.toLowerCase()));
+      if (found.length > 0) {
+        const points = Math.min(25, found.length * 10);
+        earned += points;
+        const shown = found.slice(0, 3).join(', ') + (found.length > 3 ? `, and ${found.length - 3} more` : '');
+        reasons.push([points, `Mentions ${shown} from your skills`]);
+      }
     }
   }
 
@@ -397,11 +457,12 @@ export function fitFor(job: FitJob, jobText: string, student: Student, has = (w:
 //            the pre-college programs do), which is why the skills below matter
 //   skill    a skill the post names: its AI tags (ai-tags.ts, which only keeps skills the post
 //            really names), plus the student's own skills that the post mentions. A skill a line
-//            already covers isn't repeated
+//            already covers isn't repeated. The ones the post says are REQUIRED come first
+//   experience  the years of work experience the post asks for, when an AI read it (ai_years)
 // It never says "you can't apply": the page reminds students it only knows their profile and
 // resume, and a stretch is still worth applying to.
 export type CheckStatus = 'have' | 'missing' | 'no' | 'check';
-export type CheckItem = { kind: 'level' | 'line' | 'skill'; text: string; status: CheckStatus; note?: string };
+export type CheckItem = { kind: 'level' | 'line' | 'skill' | 'experience'; text: string; status: CheckStatus; note?: string };
 // the parts of a job the checklist reads: fitFor's, plus the lines under "What they're looking for"
 // and the description (as the post wrote them, upper/lower case and all)
 export type CheckJob = FitJob & { requirements?: string[] | null; description?: string | null };
@@ -502,18 +563,28 @@ export function checklistFor(job: CheckJob, student: Student, has: (w: string) =
     items.push({ kind: 'level', text: 'For high school students', status: 'no', note: "You're in college" });
   }
 
+  // 1b. the years of work experience the post asks for, as an AI read it (ai-tags.ts; kept only
+  // when the post's own words say it: post-reading.ts). We don't know how much experience a
+  // student has, so 1 or more is "Check yourself", and "no experience needed" is good news.
+  // Nothing is shown when the post doesn't say, or when one of its requirement lines (below)
+  // already says it in the post's own words
+  const years = job.ai_years;
+  const quote = typeof job.ai_years_quote === 'string' ? job.ai_years_quote.trim() : '';
+  const sayingItAlready = quote !== '' && (job.requirements ?? []).some((l) => typeof l === 'string' && l.toLowerCase().includes(quote.toLowerCase()));
+  if (typeof years === 'number' && years >= 0 && !sayingItAlready) {
+    items.push(years === 0
+      ? { kind: 'experience', text: 'No experience needed', status: 'have', note: 'From an AI reading of the post' }
+      : { kind: 'experience', text: `Asks for ${years}+ ${years === 1 ? 'year' : 'years'} of experience`, status: 'check',
+        note: `${quote ? `The post says "${quote}". ` : ''}From an AI reading of the post. Internships, part-time jobs, and projects may count, so check its wording` });
+  }
+
   // ----- the skills -----
   const noSkillsYet = student.skills.length === 0;
-  const mine = new Set(student.skills.map((s) => s.toLowerCase()));
-  // How a skill the post names compares with the student's:
-  //   'have'  the same skill (whatever its upper/lower case)
-  //   'near'  one of theirs is a word inside it, or it's a word inside one of theirs: "Excel" and
-  //           "Microsoft Excel". Probably the same, but not for sure, so the student checks it
-  //   'lack'  not on their profile or resume
-  // (near needs 3 letters or more, so "C" isn't near "Objective C")
-  const nearTo = (skill: string) => student.skills.find((m) => m.length >= 3 && skill.length >= 3
-    && (mentions(skill.toLowerCase(), m.toLowerCase()) || mentions(m.toLowerCase(), skill.toLowerCase())));
-  const compare = (skill: string): 'have' | 'near' | 'lack' => mine.has(skill.toLowerCase()) ? 'have' : nearTo(skill) ? 'near' : 'lack';
+  // how a skill the post names compares with the student's (compareSkill and nearSkill, above)
+  const nearTo = (skill: string) => nearSkill(student, skill);
+  const compare = (skill: string) => compareSkill(student, skill);
+  // the skills the post says are required, in lower case
+  const mustHave = new Set(mustSkillsOf(job).map((s) => s.toLowerCase()));
 
   // The skills the post names: its AI tags first (the AI only keeps skills the post really names),
   // then the student's own skills the post names (namesSkill), each once whatever its case.
@@ -594,19 +665,22 @@ export function checklistFor(job: CheckJob, student: Student, has: (w: string) =
   }
 
   // 3. the skills the post names that no line covered. The ones they have go first, BEFORE the
-  // list is cut to 8, so their own skills are never the ones left out
+  // list is cut to 8, so their own skills are never the ones left out. Among the rest, the ones
+  // the post says are required come first, so a must-have isn't the one left out either
   const order = { have: 0, near: 1, lack: 2 };
+  const notMust = (s: string) => (mustHave.has(s.toLowerCase()) ? 0 : 1);
+  const required = 'The post says this one is required (from an AI reading of the post)';
   const skillItems: CheckItem[] = postSkills
     .filter((s) => !covered.has(s.toLowerCase()))
     // .sort keeps the post's order among the ones that compare the same
-    .sort((a, b) => order[compare(a)] - order[compare(b)])
+    .sort((a, b) => order[compare(a)] - order[compare(b)] || notMust(a) - notMust(b))
     .slice(0, MOST_CHECK_SKILLS)
     .map((s): CheckItem => {
-      if (noSkillsYet) return { kind: 'skill', text: s, status: 'check' };
+      if (noSkillsYet) return { kind: 'skill', text: s, status: 'check', ...(notMust(s) === 0 ? { note: required } : {}) };
       const how = compare(s);
       if (how === 'have') return { kind: 'skill', text: s, status: 'have' };
       if (how === 'near') return { kind: 'skill', text: s, status: 'check', note: `Close to "${nearTo(s)}" on your profile or resume` };
-      return { kind: 'skill', text: s, status: 'missing' };
+      return { kind: 'skill', text: s, status: 'missing', ...(notMust(s) === 0 ? { note: required } : {}) };
     });
   items.push(...skillItems);
   return items;

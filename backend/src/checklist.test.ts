@@ -198,3 +198,30 @@ test('odd data from the database (not text, missing lists) doesn\'t break it', (
   const bare = job({ requirements: null, ai_skills: null });
   assert.equal(checklistFor(bare.job, college(), bare.has).length, 1);
 });
+
+test('the years of experience the post asks for (read by an AI): "Check yourself", or good news for none', () => {
+  const two = job({ post: 'Data Intern', ai_years: 2, ai_years_quote: '2+ years of experience with SQL' });
+  const item = checklistFor(two.job, college(), two.has).find((i) => i.kind === 'experience');
+  assert.deepEqual([item?.text, item?.status], ['Asks for 2+ years of experience', 'check']);
+  assert.match(item!.note!, /The post says "2\+ years of experience with SQL"\. From an AI reading of the post/);
+  const one = job({ post: 'Data Intern', ai_years: 1, ai_years_quote: '1 year of experience' });
+  assert.equal(checklistFor(one.job, college(), one.has).find((i) => i.kind === 'experience')?.text, 'Asks for 1+ year of experience');
+  const none = job({ post: 'Camp job', ai_years: 0, ai_years_quote: 'No experience required' });
+  assert.deepEqual(marks(checklistFor(none.job, highSchool(), none.has)).filter((m) => m.startsWith('experience')), ['experience:No experience needed:have']);
+  // the post doesn't say: no line at all
+  const unknown = job({ post: 'Data Intern', ai_years: null });
+  assert.ok(!checklistFor(unknown.job, college(), unknown.has).some((i) => i.kind === 'experience'));
+  // one of its requirement lines already says it: not said twice
+  const said = job({ post: 'Data Intern', ai_years: 2, ai_years_quote: '2+ years of experience', requirements: ['2+ years of experience in marketing'] });
+  assert.ok(!checklistFor(said.job, college(), said.has).some((i) => i.kind === 'experience'));
+});
+
+test('a skill the post says is required is never the one cut from the list of 8', () => {
+  // 9 skills the post names, none of them the student's; the must-have is the last one
+  const skills = ['Alpha', 'Bravo', 'Charlie', 'Delta', 'Echo', 'Foxtrot', 'Golf', 'Hotel', 'Kotlin'];
+  const j = job({ post: skills.join(', '), ai_skills: skills, ai_must_skills: ['Kotlin'] });
+  const items = checklistFor(j.job, college({ skills: ['Python'] }), j.has).filter((i) => i.kind === 'skill');
+  assert.equal(items.length, 8);
+  assert.equal(items[0]!.text, 'Kotlin');
+  assert.match(items[0]!.note ?? '', /required/);
+});

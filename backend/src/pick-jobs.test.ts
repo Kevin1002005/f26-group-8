@@ -192,3 +192,20 @@ test('addedSince (new since your last visit, #23): only jobs ScoutSearch saved a
   // the slow way (no word index) gives the same answer
   assert.deepEqual(pick(list, finance, picks({ addedSince: lastVisit, major: 'only' }), false).jobs.map((j) => j.title), ['Audit Intern', 'Tax Intern']);
 });
+
+test('&experience=hide leaves out jobs whose post asks for years of experience, and counts them', () => {
+  const list = [
+    job('Needs Two Years Intern', 'Worcester, MA', [], { ai_years: 2 }),
+    job('No Experience Intern', 'Worcester, MA', [], { ai_years: 0 }),
+    job('Doesn\'t Say Intern', 'Worcester, MA', [], { ai_years: null }),
+  ];
+  const student = studentFrom({ city: 'Worcester, MA' }, null);
+  const all = pick(list, student, picks({}));
+  assert.deepEqual([all.total, all.hiddenForExperience], [3, 0]);
+  const hidden = pick(list, student, picks({ experience: 'hide' }));
+  // only the one that asks for 1 or more years goes; "doesn't say" always stays
+  assert.deepEqual(hidden.jobs.map((j) => j.title).sort(), ['Doesn\'t Say Intern', 'No Experience Intern']);
+  assert.equal(hidden.hiddenForExperience, 1);
+  // the same without the word index
+  assert.deepEqual(pick(list, student, picks({ experience: 'hide' }), false), hidden);
+});

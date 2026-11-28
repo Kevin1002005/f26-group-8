@@ -9,7 +9,7 @@
 import express from 'express';
 import { supabase } from './db.js';
 import { authenticateToken } from './middleware.js';
-import { checklistFor, fitFor, fitsMajor, mentions, studentFrom, RELATED_MAJORS, type Student } from './fit.js';
+import { asksForExperience, checklistFor, fitFor, fitsMajor, mentions, studentFrom, RELATED_MAJORS, type Student } from './fit.js';
 import { refreshSources, runImport } from './import-runner.js';
 import { closestMiles, findPlace, nameKey, placesIn, statesIn, STATES, type Place, type Where } from './places.js';
 import { buildIndex, jobsMentioning, slowChecksFor, type WordIndex } from './word-index.js';
@@ -158,6 +158,9 @@ router.get('/', async (req, res) => {
 // &sort=         newest (the default) | fit | deadline | company
 // &added_since=  a time ("2026-11-22T15:04:05.000Z"): only jobs ScoutSearch saved after it, for
 //                "3 new matches since your last visit" on Opportunities (plan item #23)
+// &experience=hide  leave out jobs whose post asks for 1 or more years of work experience (an AI
+//                read it: ai_years). A post that doesn't say stays. hidden_for_experience says how many
+//                were left out
 // &page=         1, 2, 3... (50 jobs a page)
 // -> { jobs: [each job, plus fit: { score, reasons } and checklist: "Can I apply?" (checklistFor
 //      in fit.ts: [{ kind, text, status, note }])], total, more, major,
@@ -179,6 +182,7 @@ type ListedJob = Record<string, unknown> & {
   created_at?: string | null;  // when ScoutSearch first saved it
   description: string | null; requirements: string[] | null;
   ai_majors?: string[] | null; ai_skills?: string[] | null; ai_tagged_at?: string | null;
+  ai_years?: number | null; ai_years_quote?: string | null; ai_must_skills?: string[] | null;
 };
 export type OpenJob = { job: ListedJob; text: string; places: Place[]; states: string[] };
 // each open job, with all its words in lower case (text), for matching, and the US places in
@@ -188,10 +192,16 @@ export type OpenJob = { job: ListedJob; text: string; places: Place[]; states: s
 // is one lookup instead of reading every job
 export type OpenJobs = { jobs: OpenJob[]; texts: string[]; index: WordIndex };
 let openJobsCache: { at: number; open: OpenJobs } | null = null;
-// Best fit also reads each job's AI tags (ai-tags.ts). If jobs.sql step 8 hasn't been run yet,
-// those columns don't exist, so we ask without them instead of breaking Opportunities
-const AI_COLUMNS = ', ai_majors, ai_skills, ai_tagged_at';
-let aiColumnsMissing = false;
+// Best fit also reads each job's AI tags (ai-tags.ts): step 8's majors and skills, and step 10's
+// years of experience and must-have skills. If a step hasn't been run yet, its columns don't
+// exist, so we ask with the ones before it instead of breaking Opportunities (or losing the
+// majors and skills just because step 10 is missing)
+const AI_COLUMN_SETS = [
+  ', ai_majors, ai_skills, ai_tagged_at, ai_years, ai_years_quote, ai_must_skills',   // steps 8 and 10
+  ', ai_majors, ai_skills, ai_tagged_at',                                             // step 8 only
+  '',                                                                                 // neither
+];
+let aiColumnSet = 0;
 
 // The load that's running right now, if one is. Students who ask while it runs wait for that
 // same load instead of starting their own: 20 students opening Opportunities in the same
@@ -214,7 +224,7 @@ async function loadOpenJobs(): Promise<OpenJobs | null> {
   for (let from = 0; from < 20000; from += 1000) {
     const { data, error } = await supabase
       .from('jobs')
-      .select(JOB_COLUMNS + (aiColumnsMissing ? '' : AI_COLUMNS))
+      .select(JOB_COLUMNS + AI_COLUMN_SETS[aiColumnSet])
       .eq('status', 'open')
       .or(`deadline.is.null,deadline.gte.${today()}`)
       .order('posted_at', { ascending: false, nullsFirst: false })
@@ -222,10 +232,12 @@ async function loadOpenJobs(): Promise<OpenJobs | null> {
       .order('id')
       .range(from, from + 999);
     // 42703 = "that column doesn't exist". If it's one of the AI columns, ask again from the
-    // start without them (any other missing column is a real problem, reported below)
-    if (error && error.code === '42703' && /ai_/.test(error.message) && !aiColumnsMissing) {
-      console.error('jobs.sql step 8 (AI tags) hasn\'t been run yet, so Best fit works without AI tags');
-      aiColumnsMissing = true;
+    // start with fewer of them (any other missing column is a real problem, reported below)
+    if (error && error.code === '42703' && /ai_/.test(error.message) && aiColumnSet < AI_COLUMN_SETS.length - 1) {
+      console.error(aiColumnSet === 0
+        ? 'jobs.sql step 10 (AI years and must-have skills) hasn\'t been run yet, so Best fit works without them'
+        : 'jobs.sql step 8 (AI tags) hasn\'t been run yet, so Best fit works without AI tags');
+      aiColumnSet++;
       return loadOpenJobs();
     }
     if (error) {
@@ -290,11 +302,13 @@ router.get('/for-me', authenticateToken, async (req, res) => {
   const sortChoice = readFilter(req.query.sort, ['newest', 'fit', 'deadline', 'company']);
   const major = readFilter(req.query.major, ['only', 'related']);
   const withinChoice = readFilter(req.query.within, ['10', '25', '50', '100']);
+  const experience = readFilter(req.query.experience, ['hide']);
   const include = readWords(req.query.include);
   const exclude = readWords(req.query.exclude);
   const hide = readCompanies(req.query.hide);
   if (type === null || level === null || setting === null || paid === null || posted === null || deadline === null
-    || sortChoice === null || major === null || withinChoice === null || include === null || exclude === null || hide === null) {
+    || sortChoice === null || major === null || withinChoice === null || experience === null
+    || include === null || exclude === null || hide === null) {
     return res.status(400).json({ error: 'Unknown filter value' });
   }
   const sort = sortChoice ?? 'newest';
@@ -349,13 +363,14 @@ router.get('/for-me', authenticateToken, async (req, res) => {
   const within = Number(withinChoice ?? 25);
 
   // filter, sort, one page of 50 (each with its fit), and the "see more" suggestions
-  const picked = pickJobs(all, student, {
+  const { hiddenForExperience, ...picked } = pickJobs(all, student, {
     type, level, setting, paid, posted, deadline, q, location, near, within, hide, include, exclude,
-    major: majorIgnored ? undefined : major, sort, page, addedSince,
+    major: majorIgnored ? undefined : major, sort, page, addedSince, experience,
   });
   // { jobs, total, more, suggestions } from pickJobs, plus your major and where it looked
   res.json({
     ...picked,
+    hidden_for_experience: hiddenForExperience,
     major: student.major,
     major_ignored: majorIgnored,
     near: near?.kind === 'city' ? { city: `${near.place.city}, ${near.place.state}`, within }
@@ -372,6 +387,7 @@ export type Picks = {
   hide: string[]; include: string[]; exclude: string[]; major?: string;
   sort?: string; page?: number;
   addedSince?: number;   // only jobs ScoutSearch saved after this time (in milliseconds), see &added_since=
+  experience?: string;   // 'hide': leave out jobs whose post asks for years of experience (&experience=)
 };
 
 // "See more" suggestions, for when only a few jobs match (fewer than FEW):
@@ -408,6 +424,7 @@ export function pickJobs(open: OpenJobs, student: Student, f: Picks, useIndex = 
   let widerCount = 0;
   let remoteCount = 0;
   let relatedCount = 0;
+  let hiddenForExperience = 0;
 
   // Which jobs mention a word, from the index: worked out the first time a word comes up in this
   // request, then kept (each word is checked against every job, so this saves thousands of lookups).
@@ -487,13 +504,19 @@ export function pickJobs(open: OpenJobs, student: Student, f: Picks, useIndex = 
     const inMajor = !f.major || fitsMajor(job, student.major, student.majorWords).fits
       || (f.major === 'related' && inRelated());
 
+    // &experience=hide: a job whose post asks for 1 or more years of work experience (an AI read
+    // it, asksForExperience in fit.ts) is left out, and counted, so the page can say how many.
+    // It's checked last, so the count is only jobs that every other filter kept
+    const tooMuchExperience = f.experience === 'hide' && asksForExperience(job);
+
     // counted for the suggestions, whether or not it's shown
-    if (remoteJob && inMajor) remoteCount++;
+    if (remoteJob && inMajor && !tooMuchExperience) remoteCount++;
     if (inPlace && inMajor) {
-      kept.push({ job, text, has });
-    } else if (inMajor && inWider) {
+      if (tooMuchExperience) hiddenForExperience++;
+      else kept.push({ job, text, has });
+    } else if (inMajor && inWider && !tooMuchExperience) {
       widerCount++;
-    } else if (inPlace && f.major === 'only' && inRelated()) {
+    } else if (inPlace && f.major === 'only' && !tooMuchExperience && inRelated()) {
       relatedCount++;
     }
   });
@@ -523,7 +546,7 @@ export function pickJobs(open: OpenJobs, student: Student, f: Picks, useIndex = 
   // a real student's words shouldn't come near the limit, so say in the server log when a request
   // hits it (only how many words were skipped, nothing about the student)
   if (slow.skipped > 0) console.error(`for-me: skipped ${slow.skipped} slow word checks (over the limit for one request)`);
-  return { jobs, total: kept.length, more: from + PAGE_SIZE < kept.length, suggestions };
+  return { jobs, total: kept.length, more: from + PAGE_SIZE < kept.length, suggestions, hiddenForExperience };
 }
 
 

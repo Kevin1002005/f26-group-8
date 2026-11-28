@@ -824,6 +824,8 @@ function verdictFor(items) {
   // - a high school job, for a college student ("Not for you")
   const level = items.find((item) => item.kind === "level");
   if (level?.status === "no") return { words: "Probably not for you: it's for high school students.", more: "" };
+  // - a program for younger grades, for a high schooler (a "grade" line marked "Not for you")
+  if (items.some((item) => item.kind === "grade" && item.status === "no")) return { words: "Probably not for you: it's for younger students.", more: "" };
   // - a college job, for a high schooler ("Not yet"): for later, whatever the
   //   rest says, so the rest is counted on its own
   const forLater = level?.status === "missing";
@@ -853,10 +855,10 @@ function verdictFor(items) {
 }
 
 // True if an item can go on the prep list: a "Not yet" skill or line of the
-// post (plan item #22). Not "who it's for": being in college isn't something
-// to prepare, so that one has no button
+// post (plan item #22). Not "who it's for", your grade, your age, or a cost:
+// those aren't things to prepare, so they have no button
 function canPrep(item) {
-  return item.status === "missing" && item.kind !== "level";
+  return item.status === "missing" && (item.kind === "skill" || item.kind === "line");
 }
 
 // "Add to my prep list" under one item. props.onList is true once it's on the

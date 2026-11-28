@@ -9,6 +9,8 @@
 import express from 'express';
 import { supabase } from './db.js';
 import { authenticateToken } from './middleware.js';
+// what a post says about grades and cost, for high schoolers' filters (high-school.ts)
+import { factsOf } from './high-school.js';
 import { asksForExperience, checklistFor, fitFor, fitsMajor, mentions, studentFrom, RELATED_MAJORS, type Student } from './fit.js';
 import { refreshSources, runImport } from './import-runner.js';
 import { closestMiles, findPlace, nameKey, placesIn, statesIn, STATES, type Place, type Where } from './places.js';
@@ -161,6 +163,14 @@ router.get('/', async (req, res) => {
 // &experience=hide  leave out jobs whose post asks for 1 or more years of work experience (an AI
 //                read it: ai_years). A post that doesn't say stays. hidden_for_experience says how many
 //                were left out
+// For high schoolers' filters (what a post says is read by high-school.ts; one that doesn't say stays):
+// &cost=free-or-paid  leave out programs that cost money to attend ("Free or paid only")
+// &near_me=1     within 25 miles of the city on their profile, or remote ("Near me or online").
+//                near_me in the answer is that city, or null if their profile has no city we can
+//                find (then only remote jobs are kept, and the page asks for their city)
+// &grade=mine    leave out jobs whose post says they're for other grades than theirs (from the class
+//                year on their profile). grade in the answer is their grade, or null if we can't tell
+//                (then this filter is skipped, and grade_ignored is true)
 // &page=         1, 2, 3... (50 jobs a page)
 // -> { jobs: [each job, plus fit: { score, reasons } and checklist: "Can I apply?" (checklistFor
 //      in fit.ts: [{ kind, text, status, note }])], total, more, major,
@@ -303,11 +313,15 @@ router.get('/for-me', authenticateToken, async (req, res) => {
   const major = readFilter(req.query.major, ['only', 'related']);
   const withinChoice = readFilter(req.query.within, ['10', '25', '50', '100']);
   const experience = readFilter(req.query.experience, ['hide']);
+  const cost = readFilter(req.query.cost, ['free-or-paid']);
+  const nearMeChoice = readFilter(req.query.near_me, ['1']);
+  const gradeChoice = readFilter(req.query.grade, ['mine']);
   const include = readWords(req.query.include);
   const exclude = readWords(req.query.exclude);
   const hide = readCompanies(req.query.hide);
   if (type === null || level === null || setting === null || paid === null || posted === null || deadline === null
     || sortChoice === null || major === null || withinChoice === null || experience === null
+    || cost === null || nearMeChoice === null || gradeChoice === null
     || include === null || exclude === null || hide === null) {
     return res.status(400).json({ error: 'Unknown filter value' });
   }
@@ -361,16 +375,25 @@ router.get('/for-me', authenticateToken, async (req, res) => {
   const homeState = home?.kind === 'city' ? home.place.state : home?.state;
   const near = location ? findPlace(location, homeState ? [homeState] : [], home?.kind === 'city' ? home.place : null) : null;
   const within = Number(withinChoice ?? 25);
+  // "Near me or online": the city on their profile, if it's on the map
+  const homeCity = home?.kind === 'city' ? home.place : null;
+  const nearMe = nearMeChoice ? { home: homeCity, within: NEAR_ME_MILES } : undefined;
+  // "My grade": skipped if we can't tell their grade
+  const gradeIgnored = Boolean(gradeChoice) && student.grade === null;
 
   // filter, sort, one page of 50 (each with its fit), and the "see more" suggestions
   const { hiddenForExperience, ...picked } = pickJobs(all, student, {
     type, level, setting, paid, posted, deadline, q, location, near, within, hide, include, exclude,
     major: majorIgnored ? undefined : major, sort, page, addedSince, experience,
+    cost, nearMe, grade: gradeChoice && student.grade !== null ? student.grade : undefined,
   });
   // { jobs, total, more, suggestions } from pickJobs, plus your major and where it looked
   res.json({
     ...picked,
     hidden_for_experience: hiddenForExperience,
+    near_me: homeCity ? { city: `${homeCity.city}, ${homeCity.state}`, within: NEAR_ME_MILES } : null,
+    grade: student.grade,
+    grade_ignored: gradeIgnored,
     major: student.major,
     major_ignored: majorIgnored,
     near: near?.kind === 'city' ? { city: `${near.place.city}, ${near.place.state}`, within }
@@ -388,7 +411,12 @@ export type Picks = {
   sort?: string; page?: number;
   addedSince?: number;   // only jobs ScoutSearch saved after this time (in milliseconds), see &added_since=
   experience?: string;   // 'hide': leave out jobs whose post asks for years of experience (&experience=)
+  cost?: string;         // 'free-or-paid': leave out programs that cost money to attend (&cost=)
+  nearMe?: { home: Place | null; within: number };   // near their city or remote (&near_me=1)
+  grade?: number;        // leave out jobs whose post says they're for other grades (&grade=mine)
 };
+// "Near me or online": how far from their city counts as near (most high schoolers can't drive far)
+const NEAR_ME_MILES = 25;
 
 // "See more" suggestions, for when only a few jobs match (fewer than FEW):
 //   { kind: 'wider', within: 50, count }   this many more within 50 miles
@@ -464,6 +492,16 @@ export function pickJobs(open: OpenJobs, student: Student, f: Picks, useIndex = 
     if (f.addedSince !== undefined && !(typeof job.created_at === 'string' && Date.parse(job.created_at) > f.addedSince)) return;
     if (f.deadline === 'has' && !job.deadline) return;
     if (f.deadline === 'soon' && !(job.deadline && job.deadline <= soon)) return;
+    // high schoolers' filters, from what the post says (factsOf in high-school.ts; a post that
+    // doesn't say stays): "Free or paid only" leaves out programs that cost money to attend,
+    // "My grade" leaves out jobs for other grades, and "Near me or online" keeps jobs within
+    // NEAR_ME_MILES of their city, or remote (with no city on the map, only remote ones)
+    if (f.cost === 'free-or-paid' && (factsOf(job).cost ?? 0) > 0) return;
+    if (f.grade !== undefined) {
+      const grades = factsOf(job).grades;
+      if (grades && !grades.includes(f.grade)) return;
+    }
+    if (f.nearMe && job.setting !== 'remote' && !(f.nearMe.home && closestMiles(places, f.nearMe.home) <= f.nearMe.within)) return;
     if (f.q) {
       const shown = [job.title, job.organization, job.location ?? ''].join(' ').toLowerCase();
       if (!f.q.split(' ').every((w) => shown.includes(w))) return;

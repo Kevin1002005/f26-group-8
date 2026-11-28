@@ -225,3 +225,30 @@ test('a skill the post says is required is never the one cut from the list of 8'
   assert.equal(items[0]!.text, 'Kotlin');
   assert.match(items[0]!.note ?? '', /required/);
 });
+
+test('for a high schooler: the grades a post is for, checked against theirs', () => {
+  const program = job({ level: 'high-school', post: 'Summer program', requirements: ['In 9th to 11th grade when you apply'] });
+  const line = (student: ReturnType<typeof highSchool>) => checklistFor(program.job, student, program.has).find((i) => i.kind === 'grade');
+  assert.equal(line(highSchool({ classYear: '10th grade' }))?.status, 'have');
+  assert.equal(line(highSchool({ classYear: '12th grade' }))?.status, 'no');
+  assert.equal(line(highSchool({ classYear: '8th grade' }))?.status, 'missing');
+  // no class year: check it yourself, and how to fix that
+  assert.deepEqual([line(highSchool())?.status, line(highSchool())?.note], ['check', 'Add your class year on My info, and this gets checked for you']);
+  // said in the description instead of a requirement line: its own line
+  const inText = job({ level: 'high-school', post: 'Open to students in grades 9-12.' });
+  assert.equal(checklistFor(inText.job, highSchool({ classYear: '11th grade' }), inText.has).find((i) => i.kind === 'grade')?.text, 'For 9th to 12th grade');
+  // a college student doesn't get grade lines
+  assert.ok(!checklistFor(program.job, college(), program.has).some((i) => i.kind === 'grade'));
+});
+
+test('for a high schooler: the youngest age a post takes; for anyone: what a program costs', () => {
+  const adult = job({ level: 'both', post: 'Applicants must be 18 years of age or older.' });
+  const age = checklistFor(adult.job, highSchool(), adult.has).find((i) => i.kind === 'age');
+  assert.deepEqual([age?.text, age?.status], ['For ages 18 and up', 'check']);
+  assert.ok(!checklistFor(adult.job, college(), adult.has).some((i) => i.kind === 'age'));
+  const costly = job({ level: 'high-school', post: 'Summer program', pay_text: 'Costs $5,793 · need-based financial aid' });
+  const cost = checklistFor(costly.job, highSchool(), costly.has).find((i) => i.kind === 'cost');
+  assert.deepEqual([cost?.text, cost?.status, cost?.note], ['Costs $5,793 to attend', 'check', 'It offers financial aid: check its page for how to ask']);
+  const free = job({ level: 'high-school', post: 'Summer program', pay_text: 'Free · a stipend' });
+  assert.equal(marks(checklistFor(free.job, highSchool(), free.has)).find((m) => m.startsWith('cost')), 'cost:Free to attend:have');
+});

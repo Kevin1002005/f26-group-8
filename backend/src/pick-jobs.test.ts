@@ -209,3 +209,27 @@ test('&experience=hide leaves out jobs whose post asks for years of experience, 
   // the same without the word index
   assert.deepEqual(pick(list, student, picks({ experience: 'hide' }), false), hidden);
 });
+
+test('high schoolers\' filters: free or paid only, near me or online, and my grade', () => {
+  const list = [
+    job('Free Program', 'Worcester, MA', [], { level: 'high-school', type: 'program', pay_text: 'Free · a stipend', description: 'For grades 9-12.' }),
+    job('Costly Program', 'Worcester, MA', [], { level: 'high-school', type: 'program', pay_text: 'Costs $5,793', description: 'For grades 9-12.' }),
+    job('Seniors Program', 'Worcester, MA', [], { level: 'high-school', type: 'program', description: 'Open to 12th graders.' }),
+    job('Boston Internship', 'Boston, MA', [], { level: 'both' }),
+    job('Online Research', null, [], { level: 'both', type: 'research' }),
+  ];
+  const teen = studentFrom({ level: 'high-school', classYear: '10th grade', city: 'Worcester, MA' }, null);
+  const names = (f: Partial<Picks>) => pick(list, teen, picks({ level: 'high-school', ...f })).jobs.map((j) => j.title).sort();
+  // free or paid only: the one that costs money goes (the ones that don't say stay)
+  assert.ok(!names({ cost: 'free-or-paid' }).includes('Costly Program'));
+  assert.equal(names({ cost: 'free-or-paid' }).length, 4);
+  // near me or online: Boston (about 39 miles) goes, the remote one stays
+  const home = findPlace('Worcester, MA');
+  assert.deepEqual(names({ nearMe: { home: home?.kind === 'city' ? home.place : null, within: 25 } }),
+    ['Costly Program', 'Free Program', 'Online Research', 'Seniors Program']);
+  // ...and with no city on their profile, only remote ones
+  assert.deepEqual(names({ nearMe: { home: null, within: 25 } }), ['Online Research']);
+  // my grade (10th): the program for 12th graders goes; posts that don't say a grade stay
+  assert.deepEqual(names({ grade: 10 }), ['Boston Internship', 'Costly Program', 'Free Program', 'Online Research']);
+  assert.equal(teen.grade, 10);
+});

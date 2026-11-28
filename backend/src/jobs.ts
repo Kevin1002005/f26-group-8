@@ -12,7 +12,7 @@ import { authenticateToken } from './middleware.js';
 import { checklistFor, fitFor, fitsMajor, mentions, studentFrom, RELATED_MAJORS, type Student } from './fit.js';
 import { refreshSources, runImport } from './import-runner.js';
 import { closestMiles, findPlace, nameKey, placesIn, statesIn, STATES, type Place, type Where } from './places.js';
-import { buildIndex, jobsMentioning, type WordIndex } from './word-index.js';
+import { buildIndex, jobsMentioning, slowChecksFor, type WordIndex } from './word-index.js';
 
 const router = express.Router();
 
@@ -394,7 +394,8 @@ const WIDER: Record<number, number> = { 10: 25, 25: 50, 50: 100 };
 // Fast checks come first, and a job's Best fit is only worked out when it's needed: for every
 // matching job when sorting by best fit, otherwise only for the 50 on the page.
 // Words are matched with the word index (word-index.ts); useIndex: false reads every job instead,
-// which is slower but gives the same answers (pick-jobs.test.ts checks that it does)
+// which is slower but gives the same answers (pick-jobs.test.ts checks that it does), except the
+// two cases word-index.ts explains: words with no letters, and a request that reads too much
 export function pickJobs(open: OpenJobs, student: Student, f: Picks, useIndex = true) {
   const day = 24 * 60 * 60 * 1000;
   const postedDays: Record<string, number> = { day: 1, week: 7, month: 31 };
@@ -410,12 +411,16 @@ export function pickJobs(open: OpenJobs, student: Student, f: Picks, useIndex = 
 
   // Which jobs mention a word, from the index: worked out the first time a word comes up in this
   // request, then kept (each word is checked against every job, so this saves thousands of lookups).
-  // Kept under the word as it's written ("Excel"): jobsMentioning ignores upper/lower case itself
+  // Kept under the word as it's written ("Excel"): jobsMentioning ignores upper/lower case itself.
+  // slow is this request's allowance for words the index can't answer by itself (word-index.ts),
+  // so odd made-up skills or filter words can't make one page load read every job over and over.
+  // The filters (include, exclude) are checked first, below, so they always get their share
+  const slow = slowChecksFor(open.texts);
   const marks = new Map<string, Uint8Array>();
   const jobsWith = (word: string) => {
     let found = marks.get(word);
     if (!found) {
-      found = jobsMentioning(open.index, open.texts, word);
+      found = jobsMentioning(open.index, open.texts, word, slow);
       marks.set(word, found);
     }
     return found;
@@ -515,6 +520,9 @@ export function pickJobs(open: OpenJobs, student: Student, f: Picks, useIndex = 
     const fit = 'fit' in k ? (k.fit as ReturnType<typeof fitFor>) : fitFor(k.job, k.text, student, k.has);
     return { ...k.job, fit: { score: fit.score, reasons: fit.reasons }, checklist: checklistFor(k.job, student, k.has) };
   });
+  // a real student's words shouldn't come near the limit, so say in the server log when a request
+  // hits it (only how many words were skipped, nothing about the student)
+  if (slow.skipped > 0) console.error(`for-me: skipped ${slow.skipped} slow word checks (over the limit for one request)`);
   return { jobs, total: kept.length, more: from + PAGE_SIZE < kept.length, suggestions };
 }
 

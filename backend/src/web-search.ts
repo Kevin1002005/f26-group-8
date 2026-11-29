@@ -168,9 +168,6 @@ const jobText = (job: FitJob & { organization: string; description?: string | nu
 
 router.post('/', authenticateToken, async (req: Request, res: Response) => {
   const me = req.user!.id;
-  // Only for people who've confirmed they're 18 or older: Gemini's terms don't allow it on a site
-  // used by anyone younger (ScoutSearch is 18+, see frontend/src/age.js). 403 = logged in, but not allowed
-  if (!req.user!.adult) return res.status(403).json({ error: 'Confirm that you\'re 18 or older first (it\'s on the Confirm your age page).' });
   const q = cleanSearch(req.body?.q);
   if (!q) return res.status(400).json({ error: 'Type what you\'re looking for first (at least 2 letters).' });
   const settings = searchSettings();
@@ -291,7 +288,7 @@ router.post('/', authenticateToken, async (req: Request, res: Response) => {
       console.error('web search: student lookup for fit failed:', profile.error ?? resume.error);
       return res.status(500).json({ error: 'Database error' });
     }
-    const student = studentFrom(profile.data?.data, mainResumeOf(resume.data?.data), req.user!.adult === true);
+    const student = studentFrom(profile.data?.data, mainResumeOf(resume.data?.data));
     const rows = [...already.filter((job) => job !== null), ...saved] as (FitJob & Record<string, unknown> & { id: string; organization: string })[];
     // the same job twice (two links to one posting) shows once
     const seen = new Set<string>();

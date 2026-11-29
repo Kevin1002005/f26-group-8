@@ -19,8 +19,6 @@
 //   me.name       'Kevin Liu' (or '' if we don't know it)
 //   me.initials   'KL' (or '' if we don't know the name)
 //   me.email      'kevin@example.com' (or '')
-//   me.adultConfirmed  true once they've confirmed they're 18 or older (age.js), false if
-//                 not yet, or null for the split second before Supabase has said who's logged in
 
 // useState remembers the user; useEffect starts listening to Supabase
 // after the component shows up on the screen
@@ -30,10 +28,6 @@ import { useEffect, useState } from 'react';
 import { supabase } from './supabase.js';
 // Your profile, for the name you gave it (data/profile.js)
 import { useMyProfile } from './data/profile.js';
-// Whether a login has confirmed it's 18 or older, and what this browser remembers of it (age.js)
-import { confirmedAdult, rememberAdult, rememberedAdult } from './age.js';
-// Who's logged in here (login-status.js)
-import { useLoggedInId } from './login-status.js';
 
 // Turns a name into 1 or 2 capital letters for the circle:
 //   'Kevin Liu' -> 'KL', 'Maya' -> 'M', 'kevin@example.com' -> 'K', '' -> ''
@@ -50,13 +44,8 @@ export function initialsFor(name) {
 export function useCurrentUser() {
     // The Supabase user, or null while we don't know (or nobody is logged in)
     const [user, setUser] = useState(null);
-    // true once Supabase has said who's logged in (the first call back below). Without
-    // Supabase (no .env.local) there's nobody to ask, so it's known right away
-    const [known, setKnown] = useState(!supabase);
     // Your profile (its name wins over the login's, see the top of this file)
     const profile = useMyProfile();
-    // The id of the account logged in here (login-status.js), for what this browser remembers
-    const loggedInId = useLoggedInId();
 
     useEffect(() => {
         // No Supabase set up (no .env.local): nothing to read
@@ -69,18 +58,11 @@ export function useCurrentUser() {
         // crashing when there's no session
         const { data } = supabase.auth.onAuthStateChange((event, session) => {
             setUser(session?.user ?? null);
-            setKnown(true);
         });
 
         // "Clean up" when the component goes away: stop listening
         return () => data.subscription.unsubscribe();
     }, []);
-
-    // The account confirmed it's 18 or older: this browser remembers that for it, so next
-    // time pages don't wait for Supabase to answer first (rememberAdult in age.js)
-    useEffect(() => {
-        if (user && confirmedAdult(user)) rememberAdult(user.id);
-    }, [user]);
 
     // Your profile's name first. Then the login's: Google puts the name in
     // user_metadata as full_name (or sometimes name). If there's no name at
@@ -94,13 +76,5 @@ export function useCurrentUser() {
         name: name,
         initials: initialsFor(name || email),
         email: email,
-        // without Supabase (no .env.local) nobody can log in, so there's nothing to check.
-        // Once Supabase has answered, its answer. Before that, true if this browser remembers
-        // this account confirmed already (age.js), so pages don't wait; otherwise null.
-        // With no login at all it's null too (login-status.js is about to send them to Log in)
-        adultConfirmed: !supabase ? true
-            : known && user ? confirmedAdult(user)
-            : rememberedAdult(loggedInId) ? true
-            : null,
     };
 }

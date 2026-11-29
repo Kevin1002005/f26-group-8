@@ -39,9 +39,7 @@ router.get('/export', async (req, res) => {
   res.set('Cache-Control', 'no-store');
   res.json({
     exported_at: new Date().toISOString(),
-    // adult_confirmed_at: when they confirmed they're 18 or older (the Privacy Policy lists it as
-    // kept; the birthday itself never is), or null
-    account: { id: id, email: req.user!.email, adult_confirmed_at: req.user!.adultConfirmedAt ?? null },
+    account: { id: id, email: req.user!.email },
     profile: profile.data,
     // what you filled in on the welcome guide and My info
     student_profile: studentProfile.data,

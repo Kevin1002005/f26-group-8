@@ -49,8 +49,6 @@ import ThemeToggle from "../components/ThemeToggle.jsx";
 // canRetry says if a failed request is worth sending again (the server was busy
 // or waking up), for "Picked for you"
 import { api, canRetry } from "../api.js";
-// A fresh login token, for "Search the web" right after Confirm your age (age.js)
-import { renewLogin } from "../age.js";
 // Your profile, for "For your major" and high school or college (data/profile.js),
 // and saving that choice (LevelPrompt). And the "undecided" choice (data/majors.js)
 import { latestProfile, saveProfile, useMyProfile } from "../data/profile.js";
@@ -518,38 +516,49 @@ function DiscoveryHeader(props) {
         )}
       </div>
 
-      {/* role="search" tells screen readers this is the page's search (WCAG) */}
-      <form className="discovery-search" role="search" onSubmit={handleSubmit}>
-        <SearchIcon />
+      {/* role="search" tells screen readers this is the page's search (WCAG).
+          Not until high school or college is picked (props.showSearch): there's
+          nothing to search yet */}
+      {props.showSearch && (
+        <form className="discovery-search" role="search" onSubmit={handleSubmit}>
+          <SearchIcon />
 
-        {/* A real label for the typing box. sr-only hides it on screen but
-            screen readers still read it. A placeholder is not a label (WCAG). */}
-        <label htmlFor="discovery-search-input" className="sr-only">
-          Search opportunities
-        </label>
-        {/* value is what's in the box; onChange runs on every key press and
-            saves the new text. event.target.value is the text in the box. */}
-        <input
-          id="discovery-search-input"
-          className="discovery-search-input"
-          type="search"
-          placeholder="Search by role, company, or city"
-          value={props.search}
-          onChange={(event) => props.setSearch(event.target.value)}
-        />
-      </form>
+          {/* A real label for the typing box. sr-only hides it on screen but
+              screen readers still read it. A placeholder is not a label (WCAG). */}
+          <label htmlFor="discovery-search-input" className="sr-only">
+            Search opportunities
+          </label>
+          {/* value is what's in the box; onChange runs on every key press and
+              saves the new text. event.target.value is the text in the box. */}
+          <input
+            id="discovery-search-input"
+            className="discovery-search-input"
+            type="search"
+            placeholder="Search by role, company, or city"
+            value={props.search}
+            onChange={(event) => props.setSearch(event.target.value)}
+          />
+        </form>
+      )}
     </header>
   );
 }
 
-// "Where are you in school?" under the title, for students who haven't picked
-// high school or college yet (accounts made before the welcome guide asked,
-// or that skipped the guide). Each button saves the answer to your profile,
-// and the box goes away: Opportunities then starts on what you can apply to,
-// and Best fit uses it too.
-// It only shows once the server has sent your profile (state "ready"): before
-// that we don't know yet, and with no server the answer couldn't be saved.
-// props.profile is useMyProfile() from Discovery
+// "Where are you in school?" under the title, until we know whether you're in
+// high school or college. Nothing else on Opportunities shows or loads before
+// that (see levelPicked in DiscoveryPage), so nobody starts on a list of jobs
+// they can't get.
+//   a student (an account made before the welcome guide asked, or that skipped
+//     it): each button saves the answer to your profile, so Best fit uses it too.
+//     The box only shows once the server has sent your profile (state "ready"):
+//     before that we don't know yet, and with no server the answer couldn't be
+//     saved. Meanwhile the line under it says "Loading..." (or that the server
+//     can't be reached)
+//   a guest: the buttons only pick which list to show. Nothing is saved
+//     anywhere (DiscoveryPage puts it in the address, see pickGuestLevel)
+// props.profile is useMyProfile() from Discovery, props.isGuest says which of
+// the two, props.picked is true once it's known, and props.onGuestPick(level)
+// is what a guest's button does
 function LevelPrompt(props) {
   const profile = props.profile;
   // true while saving, so the buttons can't be pressed twice
@@ -558,11 +567,26 @@ function LevelPrompt(props) {
   const [message, setMessage] = useState("");
   // The message, so the keyboard focus can go there once the buttons are gone
   const messageRef = useRef(null);
-  const needsLevel = profile.state === "ready" && !profile.data.level;
+  const needsLevel = props.isGuest ? !props.picked : profile.state === "ready" && !profile.data.level;
+  // A student whose profile hasn't arrived yet: what the line under the title says meanwhile
+  let waitText = "";
+  if (!props.isGuest && !props.picked && !needsLevel) {
+    waitText = profile.state === "offline"
+      ? "Couldn't reach the server to see whether you're in high school or college. Check your internet, then reload the page."
+      : "Loading...";
+  }
 
   async function pick(level) {
     // Already saving: ignore a second click (see aria-disabled on the buttons)
     if (saving) return;
+    // A guest: nothing to save, the page just shows that list. The buttons are
+    // gone then, so the focus goes to the message (WCAG)
+    if (props.isGuest) {
+      props.onGuestPick(level);
+      setMessage(level === "high-school" ? "Showing opportunities for high schoolers." : "Showing opportunities for college students.");
+      messageRef.current?.focus();
+      return;
+    }
     setSaving(true);
     setMessage("");
     try {
@@ -596,7 +620,9 @@ function LevelPrompt(props) {
               Where are you in school?
             </h2>
             <p className="discovery-level-text">
-              So Opportunities starts with what you can apply to.
+              {props.isGuest
+                ? "Pick one to see the opportunities you can apply to."
+                : "Pick one to see the opportunities you can apply to. It's saved to My info, so Best fit uses it too."}
             </p>
           </div>
           {/* aria-disabled (not "disabled") while saving: "disabled" would drop
@@ -615,7 +641,7 @@ function LevelPrompt(props) {
       {/* Always on the page, so screen readers hear it when it changes (WCAG).
           tabIndex -1 lets the code above focus it, without making it a Tab stop */}
       <p className="discovery-level-message" role="status" tabIndex={-1} ref={messageRef}>
-        {message}
+        {message || waitText}
       </p>
     </>
   );
@@ -3011,17 +3037,7 @@ function WebSearch(props) {
     setSearching(true);
     setMessage("Searching the web. This usually takes 10 to 30 seconds...");
     try {
-      const ask = () => api("/web-search", { method: "POST", body: JSON.stringify({ q: words }) });
-      let body;
-      try {
-        body = await ask();
-      } catch (error) {
-        // 403: the backend didn't see "confirmed 18 or older" (age.js) in the login token. A token
-        // from just before Confirm your age doesn't have it yet, so get a fresh one and try once more
-        if (error.status !== 403) throw error;
-        await renewLogin();
-        body = await ask();
-      }
+      const body = await api("/web-search", { method: "POST", body: JSON.stringify({ q: words }) });
       const list = Array.isArray(body.jobs) ? body.jobs.map(toOpportunity) : [];
       setFound({ words, list });
       if (list.length === 0) {
@@ -3039,9 +3055,8 @@ function WebSearch(props) {
       if (error.status === 401) {
         // the login ran out while the page was open
         setMessage("Your login has run out. Log in again, then search once more.");
-      } else if (error.status === 400 || error.status === 403 || error.status === 429 || error.status === 503) {
-        // the backend's own words ("You've used today's 10 web searches...", or for a 403, to
-        // confirm they're 18 or older first)
+      } else if (error.status === 400 || error.status === 429 || error.status === 503) {
+        // the backend's own words ("You've used today's 10 web searches...")
         setMessage(error.message || "Web search isn't available right now. Try again later.");
       } else {
         // no answer at all, or the server broke: its words ("Database error") wouldn't help
@@ -3215,6 +3230,33 @@ function DiscoveryPage() {
       : { freeOrPaid: false, nearMe: false, myGrade: false }),
   };
 
+  // ----- High school or college first -----
+  // Nothing on this page loads until we know whether you're in high school or
+  // college ("Where are you in school?", see LevelPrompt), so nobody starts on
+  // a list of jobs they can't get:
+  //   a student   the level saved on your profile (the welcome guide, My info,
+  //               or LevelPrompt). A guess from your school's name doesn't count
+  //   a guest     a link that says which ("?level=high-school", like the About
+  //               page's or a counselor's), or the buttons in LevelPrompt
+  // Once it's known, "Who it's for" can still show "Anyone"
+  const levelPicked = isGuest
+    ? levelChoice !== null
+    : profile.data.level === "high-school" || profile.data.level === "college";
+  // A guest's pick: that list, and the address says so (?level=...), so Back and
+  // reloading keep it without saving anything. replace: true changes the
+  // address in place instead of adding a step to the Back button
+  function pickGuestLevel(level) {
+    setLevelChoice(level);
+    setSearchParams(
+      (params) => {
+        const next = new URLSearchParams(params);
+        next.set("level", level);
+        return next;
+      },
+      { replace: true },
+    );
+  }
+
   // ----- High schoolers: cards grouped by kind (step 5, see KindGroups) -----
   // true for a high schooler, or a guest on the high school list (like a
   // counselor's ?level=high-school link)
@@ -3271,6 +3313,8 @@ function DiscoveryPage() {
   // word in a box is one request, not one per letter. The old list stays on
   // screen until the new one arrives
   useEffect(() => {
+    // Not until high school or college is picked (see levelPicked)
+    if (!levelPicked) return;
     // If the filters change again (or you leave) before the answer arrives,
     // "ignore" becomes true (in the cleanup at the bottom), so an old answer
     // never replaces a newer one
@@ -3303,7 +3347,7 @@ function DiscoveryPage() {
       ignore = true;
       clearTimeout(timer);
     };
-  }, [query, tries]);
+  }, [query, tries, levelPicked]);
 
   // The jobs due in the next 2 weeks, for the summary box. Same filters as the
   // list (your major, search, tab, ...), but only ones due soon, soonest first,
@@ -3314,7 +3358,7 @@ function DiscoveryPage() {
   // (With "Show only these" on, only the new ones count, like the list)
   const dueSoonQuery = "/jobs/for-me?" + queryFor({ search, picked, sortBy: "deadline", filters: { ...shownFilters, deadline: "soon" }, forMajor, withRelated, hidden, addedSince: onlyNew ? since : null });
   useEffect(() => {
-    if (isGuest) return;
+    if (isGuest || !levelPicked) return;
     let ignore = false;
     // waits 0.3 seconds like the list, so typing a word is one request, not one per letter
     const timer = setTimeout(() => {
@@ -3331,7 +3375,7 @@ function DiscoveryPage() {
       ignore = true;
       clearTimeout(timer);
     };
-  }, [dueSoonQuery, tries, isGuest]);
+  }, [dueSoonQuery, tries, isGuest, levelPicked]);
 
   // How many jobs that fit your filters are new since your last visit, for the
   // box at the top (NewMatches). Same filters as the list, plus "saved after
@@ -3343,7 +3387,7 @@ function DiscoveryPage() {
     ? "/jobs/for-me?" + queryFor({ search, picked, sortBy: "newest", filters: shownFilters, forMajor, withRelated, hidden, addedSince: since })
     : null;
   useEffect(() => {
-    if (!newQuery) return;
+    if (!newQuery || !levelPicked) return;
     let ignore = false;
     // waits 0.3 seconds like the list, so typing a word is one request, not one per letter
     const timer = setTimeout(() => {
@@ -3362,7 +3406,7 @@ function DiscoveryPage() {
       ignore = true;
       clearTimeout(timer);
     };
-  }, [newQuery, tries]);
+  }, [newQuery, tries, levelPicked]);
 
   // true while the list on screen is for older filters
   const updating = results !== null && results.query !== query;
@@ -3614,125 +3658,129 @@ function DiscoveryPage() {
           setSearch={setSearch}
           forHighSchool={(isGuest ? shownFilters.level : profileLevel) === "high-school"}
           isGuest={isGuest}
+          showSearch={levelPicked}
         />
-        {!isGuest && (
+        {/* "Where are you in school?": until it's known, nothing below shows or
+            loads (see levelPicked and LevelPrompt) */}
+        <LevelPrompt profile={profile} isGuest={isGuest} picked={levelPicked} onGuestPick={pickGuestLevel} />
+        {levelPicked && (
           <>
-            {/* "Where are you in school?", until you've picked (see LevelPrompt) */}
-            <LevelPrompt profile={profile} />
             {/* "3 new matches since your last visit", with "Show only these" (see NewMatches) */}
-            <NewMatches count={newCount} since={since} onlyNew={onlyNew} setOnlyNew={chooseOnlyNew} keepShowing={usedOnlyNew} />
-          </>
-        )}
-        {/* "Picked for you": 3 cards picked from your profile. Guests only see
-            it on the high school list, as a link to sign up (see PickedForYou) */}
-        <PickedForYou
-          isGuest={isGuest}
-          forGuests={isGuest && shownFilters.level === "high-school"}
-          level={profile.data.level}
-          hasMajor={major !== ""}
-          skillCount={profile.data.skills.length}
-          hidden={hidden}
-          onHide={hideCompany}
-          tries={tries}
-        />
-        {!isGuest && (
-          <>
-            {/* "Search the web" (only once something is typed in the search bar) */}
-            <WebSearch search={search} onFound={() => setTries((count) => count + 1)} onHide={hideCompany} hidden={hidden} />
-            {/* (loading only while it's still coming: if it couldn't be loaded,
-                the box shows a dash instead, see SummaryBoxes) */}
-            <SummaryBoxes total={results?.total ?? null} dueSoon={dueSoon} trackerCount={trackerCount} loading={results === null && !loadError} />
-          </>
-        )}
+            {!isGuest && (
+              <NewMatches count={newCount} since={since} onlyNew={onlyNew} setOnlyNew={chooseOnlyNew} keepShowing={usedOnlyNew} />
+            )}
+            {/* "Picked for you": 3 cards picked from your profile. Guests only see
+                it on the high school list, as a link to sign up (see PickedForYou) */}
+            <PickedForYou
+              isGuest={isGuest}
+              forGuests={isGuest && shownFilters.level === "high-school"}
+              level={profile.data.level}
+              hasMajor={major !== ""}
+              skillCount={profile.data.skills.length}
+              hidden={hidden}
+              onHide={hideCompany}
+              tries={tries}
+            />
+            {!isGuest && (
+              <>
+                {/* "Search the web" (only once something is typed in the search bar) */}
+                <WebSearch search={search} onFound={() => setTries((count) => count + 1)} onHide={hideCompany} hidden={hidden} />
+                {/* (loading only while it's still coming: if it couldn't be loaded,
+                    the box shows a dash instead, see SummaryBoxes) */}
+                <SummaryBoxes total={results?.total ?? null} dueSoon={dueSoon} trackerCount={trackerCount} loading={results === null && !loadError} />
+              </>
+            )}
 
-        {/* The tabs on the left; Sort and Refresh on the right (not for guests:
-            the public list is always newest first, and Refresh has a daily limit) */}
-        <div className="discovery-toolbar">
-          <TypeTabs picked={picked} setPicked={setPicked} />
-          {/* "By kind" or "One list": high schoolers (and guests on the high
-              school list), on the All tab only (the other tabs are one kind already) */}
-          {highSchoolLayout && picked === "All" && <ViewSwitch oneList={listChoice} setOneList={setListChoice} />}
+            {/* The tabs on the left; Sort and Refresh on the right (not for guests:
+                the public list is always newest first, and Refresh has a daily limit) */}
+            <div className="discovery-toolbar">
+              <TypeTabs picked={picked} setPicked={setPicked} />
+              {/* "By kind" or "One list": high schoolers (and guests on the high
+                  school list), on the All tab only (the other tabs are one kind already) */}
+              {highSchoolLayout && picked === "All" && <ViewSwitch oneList={listChoice} setOneList={setListChoice} />}
 
-          {!isGuest && (
-            <div className="discovery-refresh">
-              {/* The Sort menu. value is what's chosen right now; onChange
-                  runs when you pick another one. The backend sorts every job */}
-              <div className="discovery-sort">
-                <label htmlFor="discovery-sort-select">Sort by</label>
-                <select
-                  id="discovery-sort-select"
-                  className="discovery-sort-select"
-                  value={sortBy}
-                  onChange={(event) => setSortBy(event.target.value)}
-                >
-                  <option value="newest">Newest</option>
-                  <option value="fit">Best fit for you</option>
-                  <option value="deadline">Deadline (soonest)</option>
-                  <option value="company">Company (A to Z)</option>
-                </select>
-              </div>
-              {/* Refresh: checks the job sites for new listings (see refresh above) */}
-              <button type="button" className="discovery-outline-button" onClick={refresh} disabled={refreshing}>
-                {refreshing ? "Checking..." : "Refresh"}
-              </button>
+              {!isGuest && (
+                <div className="discovery-refresh">
+                  {/* The Sort menu. value is what's chosen right now; onChange
+                      runs when you pick another one. The backend sorts every job */}
+                  <div className="discovery-sort">
+                    <label htmlFor="discovery-sort-select">Sort by</label>
+                    <select
+                      id="discovery-sort-select"
+                      className="discovery-sort-select"
+                      value={sortBy}
+                      onChange={(event) => setSortBy(event.target.value)}
+                    >
+                      <option value="newest">Newest</option>
+                      <option value="fit">Best fit for you</option>
+                      <option value="deadline">Deadline (soonest)</option>
+                      <option value="company">Company (A to Z)</option>
+                    </select>
+                  </div>
+                  {/* Refresh: checks the job sites for new listings (see refresh above) */}
+                  <button type="button" className="discovery-outline-button" onClick={refresh} disabled={refreshing}>
+                    {refreshing ? "Checking..." : "Refresh"}
+                  </button>
+                </div>
+              )}
             </div>
-          )}
-        </div>
-        {/* What Refresh found. role="status" reads it out (WCAG) */}
-        {!isGuest && (
-          <p className="discovery-refresh-message" role="status">
-            {refreshMessage}
-          </p>
+            {/* What Refresh found. role="status" reads it out (WCAG) */}
+            {!isGuest && (
+              <p className="discovery-refresh-message" role="status">
+                {refreshMessage}
+              </p>
+            )}
+
+            <FilterBar
+              filters={shownFilters}
+              change={changeFilter}
+              major={major}
+              // true when the backend couldn't use your major (see fetchPage). Read from
+              // the last answer, so it's false until the first one arrives
+              majorIgnored={results?.majorIgnored === true}
+              forMajor={forMajor}
+              setForMajor={chooseMajor}
+              withRelated={withRelated}
+              // where "City or state" was found, or undefined while the answer for it is on its way
+              near={results && !updating ? results.near : undefined}
+              // the last city the box was found as, for showing the Distance menu
+              nearCity={results?.near?.city ?? ""}
+              hidden={hidden}
+              unhide={unhideCompany}
+              inUse={filtersInUse}
+              clear={clearFilters}
+              isGuest={isGuest}
+              // how many "Hide jobs that ask for experience" left out (null while new filters load)
+              hiddenForExperience={results && !updating ? results.hiddenForExperience : null}
+              // the high schoolers' filters (step 5)
+              highSchooler={highSchooler}
+              isUndecided={isUndecided}
+              grade={results?.grade ?? null}
+              // the city on your profile "Near me" uses: null if none, undefined until the first answer
+              nearMe={results ? results.nearMe : undefined}
+              gradeIgnored={results?.gradeIgnored === true}
+            />
+
+            {/* The high schoolers' groups (see KindGroups), or the table */}
+            {groupedView ? (
+              <KindGroups
+                queries={groupQueries}
+                tries={tries}
+                isGuest={isGuest}
+                hidden={hidden}
+                onHide={hideCompany}
+                onSeeAll={seeAll}
+                onRetry={() => setTries((count) => count + 1)}
+                fallback={resultsSection}
+              />
+            ) : (
+              resultsSection
+            )}
+
+            {/* The tip is about Best fit and your profile, so it's only for students */}
+            {!isGuest && <ProfileTip />}
+          </>
         )}
-
-        <FilterBar
-          filters={shownFilters}
-          change={changeFilter}
-          major={major}
-          // true when the backend couldn't use your major (see fetchPage). Read from
-          // the last answer, so it's false until the first one arrives
-          majorIgnored={results?.majorIgnored === true}
-          forMajor={forMajor}
-          setForMajor={chooseMajor}
-          withRelated={withRelated}
-          // where "City or state" was found, or undefined while the answer for it is on its way
-          near={results && !updating ? results.near : undefined}
-          // the last city the box was found as, for showing the Distance menu
-          nearCity={results?.near?.city ?? ""}
-          hidden={hidden}
-          unhide={unhideCompany}
-          inUse={filtersInUse}
-          clear={clearFilters}
-          isGuest={isGuest}
-          // how many "Hide jobs that ask for experience" left out (null while new filters load)
-          hiddenForExperience={results && !updating ? results.hiddenForExperience : null}
-          // the high schoolers' filters (step 5)
-          highSchooler={highSchooler}
-          isUndecided={isUndecided}
-          grade={results?.grade ?? null}
-          // the city on your profile "Near me" uses: null if none, undefined until the first answer
-          nearMe={results ? results.nearMe : undefined}
-          gradeIgnored={results?.gradeIgnored === true}
-        />
-
-        {/* The high schoolers' groups (see KindGroups), or the table */}
-        {groupedView ? (
-          <KindGroups
-            queries={groupQueries}
-            tries={tries}
-            isGuest={isGuest}
-            hidden={hidden}
-            onHide={hideCompany}
-            onSeeAll={seeAll}
-            onRetry={() => setTries((count) => count + 1)}
-            fallback={resultsSection}
-          />
-        ) : (
-          resultsSection
-        )}
-
-        {/* The tip is about Best fit and your profile, so it's only for students */}
-        {!isGuest && <ProfileTip />}
       </main>
     </>
   );

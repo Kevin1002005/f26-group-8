@@ -177,14 +177,10 @@ export type Student = {
                            // a state on Opportunities picks the one near them (places.ts)
   grade: number | null;    // a high schooler's grade (6 to 12) from their class year (gradeOf in
                            // high-school.ts), or null: not known, or a college student
-  adult: boolean;          // true if they've confirmed they're 18 or older (their login says so:
-                           // req.user.adult, middleware.ts). ScoutSearch is 18+ since 2026-11-28,
-                           // so a post for "18 and older" is fine for them
 };
 
-// Builds a Student from their profile's data and their resume's data (either can be missing).
-// adult: whether their login says they've confirmed they're 18 or older (req.user.adult)
-export function studentFrom(profileData: unknown, resumeData: unknown, adult = false): Student {
+// Builds a Student from their profile's data and their resume's data (either can be missing)
+export function studentFrom(profileData: unknown, resumeData: unknown): Student {
   const profile = isObject(profileData) ? profileData : {};
   const resume = isObject(resumeData) ? resumeData : {};
   const lookingFor = isObject(profile.lookingFor) ? profile.lookingFor : {};
@@ -242,7 +238,6 @@ export function studentFrom(profileData: unknown, resumeData: unknown, adult = f
     experience: [...new Set(experience)].slice(0, MOST_EXPERIENCE_WORDS),
     home: text(profile.city).slice(0, 100),
     grade: level === 'high-school' ? gradeOf(text(profile.classYear)) : null,
-    adult,
   };
 }
 
@@ -628,12 +623,8 @@ export function checklistFor(job: CheckJob, student: Student, has: (w: string) =
     items.push({ kind: 'grade', text: `For ${gradesInWords(facts.grades)}`, ...gradeCheck(student, facts.grades) });
   }
   if (highSchooler && facts.age !== null) {
-    // someone who confirmed they're 18 or older (every account since ScoutSearch became 18+) is
-    // old enough for a post that takes 18 and up, or younger
-    items.push(student.adult && facts.age <= 18
-      ? { kind: 'age', text: `For ages ${facts.age} and up`, status: 'have', note: 'You confirmed you\'re 18 or older' }
-      : { kind: 'age', text: `For ages ${facts.age} and up`, status: 'check',
-        note: facts.age >= 18 && !student.adult ? 'You may be under 18 now, so check the post before you apply' : 'Check that you\'ll be old enough when it starts' });
+    items.push({ kind: 'age', text: `For ages ${facts.age} and up`, status: 'check',
+      note: facts.age >= 18 ? 'You may be under 18 now, so check the post before you apply' : 'Check that you\'ll be old enough when it starts' });
   }
   if (facts.cost !== null) {
     const aid = typeof job.pay_text === 'string' && /\baid\b|scholarship/i.test(job.pay_text);

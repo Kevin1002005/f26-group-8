@@ -37,6 +37,8 @@ const Discovery = lazy(() => import("./pages/Discovery.jsx"));
 const ApplicationTracker = lazy(() => import("./pages/ApplicationTracker.jsx"));
 const ResumeBuilder = lazy(() => import("./pages/ResumeBuilder.jsx"));
 const Welcome = lazy(() => import("./pages/Welcome.jsx"));
+// The one-time "Confirm your age" page (ScoutSearch is for people 18 and older, see age.js)
+const ConfirmAge = lazy(() => import("./pages/ConfirmAge.jsx"));
 const NotFound = lazy(() => import("./pages/NotFound.jsx"));
 // The Privacy Policy and Cookie Policy files are named DataPolicy and StoragePolicy on purpose:
 // ad blockers block files named like "PrivacyPolicy.js" or "CookiePolicy.js"
@@ -151,6 +153,9 @@ function App() {
               "path" doesn't change the web address; it just puts RequireLogin in
               front of all the pages inside it. Logged out? It sends you to /login */}
           <Route element={<RequireLogin />}>
+            {/* yoursite.com/confirm-age asks for a date of birth, once, from an
+                account that hasn't confirmed it's 18 or older yet (see RequireLogin.jsx) */}
+            <Route path="/confirm-age" element={<ConfirmAge />} />
             {/* yoursite.com/welcome shows the welcome guide. New accounts are
                 sent here first (see RequireLogin.jsx) */}
             <Route path="/welcome" element={<Welcome />} />

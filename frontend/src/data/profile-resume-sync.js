@@ -63,7 +63,7 @@ function classYearText(classYear) {
   return /^\d{4}$/.test(year) ? "Class of " + year : year;
 }
 
-// The most letters one Skills line can hold (backend/src/resumes.ts)
+// The most letters one Skills line can hold (backend/src/resume-set.ts)
 const mostLineLetters = 1000;
 
 // ---------- Profile -> resume ----------
@@ -160,19 +160,25 @@ export function copyProfileToResume(before, after, email, account = loggedInId()
 // for 1.5 seconds and sends everything you changed in that time at once.
 
 // The resume before the first change that hasn't reached your profile yet,
-// the newest one, and whose they are
+// the newest one, whose they are, and which of their resumes (its id)
 let pendingBefore = null;
 let pendingAfter = null;
 let pendingAccount = null;
+let pendingResume = null;
 let typingTimer = null;
 
-// before: the resume before this change; after: the resume after it
-export function copyResumeToProfile(before, after) {
+// before: the resume before this change; after: the resume after it.
+// which: the id of the resume it's in (you can keep up to 5; only your main
+// one comes here). If a waiting change was in a DIFFERENT resume (you made
+// another one your main one before it was sent), the two are never compared:
+// a skill that's only on the old one would look "removed" and leave My info
+export function copyResumeToProfile(before, after, which = null) {
   const account = loggedInId();
-  if (pendingAccount !== account) pendingBefore = null;
+  if (pendingAccount !== account || pendingResume !== which) pendingBefore = null;
   if (pendingBefore === null) pendingBefore = before;
   pendingAfter = after;
   pendingAccount = account;
+  pendingResume = which;
   clearTimeout(typingTimer);
   typingTimer = setTimeout(sendResumeChanges, 1500);
 }
@@ -183,8 +189,10 @@ const firstSchool = (resume) => resume.education[0]?.school.trim() ?? "";
 async function sendResumeChanges() {
   const before = pendingBefore;
   const after = pendingAfter;
-  // whose changes these are (read now: the waits below can outlast a login)
+  // whose changes these are, and which resume they're in (read now: the waits
+  // below can outlast a login, or you making another resume your main one)
   const account = pendingAccount;
+  const which = pendingResume;
   // Nothing waiting, or someone else is logged in now: drop it
   if (before === null || after === null || loggedInId() !== account) {
     pendingBefore = null;
@@ -229,8 +237,9 @@ async function sendResumeChanges() {
     // only to this account (if someone else is logged in by now, it isn't sent)
     await saveProfile(next, false, account);
     // Sent. If you typed more while it was on its way, the next send starts
-    // from what this one sent
-    pendingBefore = pendingAfter === after ? null : after;
+    // from what this one sent. (If that typing was in a different resume, it
+    // already started from its own "before": leave it)
+    if (pendingResume === which) pendingBefore = pendingAfter === after ? null : after;
   } catch {
     // Couldn't save (no internet): keep it, and try again when you're back
     // online or change something else

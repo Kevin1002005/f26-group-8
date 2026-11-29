@@ -19,7 +19,11 @@ import { supabase } from "./db.js";
 // J1a: what we know about the logged-in person after the check.
 // id is their Supabase user id (the same uuid as profiles.id and auth.users.id).
 // email can be null, for example when someone's GitHub email is private.
-export type TokenPayload = { id: string; email: string | null };
+// adult: true if they've confirmed they're 18 or older (frontend/src/age.js saves
+// adult_confirmed_at with their login, on Sign up or the one-time "Confirm your age" page).
+// ScoutSearch is for people 18 and older, and the AI features (web-search.ts) only run for them.
+// adultConfirmedAt: when they confirmed it (for "Download my data", account.ts), or null
+export type TokenPayload = { id: string; email: string | null; adult?: boolean; adultConfirmedAt?: string | null };
 
 // the three kinds of accounts (the same list as the check on profiles.role in sql/roles.sql)
 export type Role = "student" | "employer" | "admin";
@@ -91,9 +95,14 @@ export async function authenticateToken(req: Request, res: Response, next: NextF
 
   // save who this is, so the route can use req.user.id.
   // a missing (or strange) email becomes null, to match TokenPayload
+  // adult: the login's user_metadata says they confirmed they're 18 or older (see TokenPayload)
+  const metadata = claims.user_metadata as Record<string, unknown> | undefined;
+  const adultConfirmedAt = typeof metadata?.adult_confirmed_at === "string" ? metadata.adult_confirmed_at : null;
   req.user = {
     id: claims.sub,
     email: typeof claims.email === "string" ? claims.email : null,
+    adult: adultConfirmedAt !== null,
+    adultConfirmedAt,
   };
   next();
 }

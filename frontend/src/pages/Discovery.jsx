@@ -13,12 +13,17 @@
 //
 // Since the 2026-11 revamp it's laid out like a dashboard, one column:
 //   1. DiscoveryHeader   the title, one sentence, and the search bar
-//   2. SummaryBoxes      three number boxes: open to you, due soon, on your tracker
-//   3. TypeTabs + Sort   tabs (All, Internship, Co-op, Research, Program), Sort, and Refresh
-//   4. FilterBar         "For your major", who it's for, where, posted, deadline, paid,
-//                        and "More filters" (must mention, leave out, city, hidden companies)
-//   5. ResultsSection    the table: one row per opportunity (OpportunityRow), and Previous / Next
-//   6. ProfileTip        a one-line tip under the table
+//   2. PickedForYou      "Picked for you": 3 cards picked from your profile (step 5)
+//   3. SummaryBoxes      three number boxes: open to you, due soon, on your tracker
+//   4. TypeTabs + Sort   tabs (All, Internship, Co-op, Research, Program), Sort, and Refresh
+//                        (high schoolers also get "By kind / One list", ViewSwitch)
+//   5. FilterBar         "For your major", who it's for, where, posted, deadline, paid,
+//                        experience, and "More filters" (must mention, leave out, city,
+//                        hidden companies). High schoolers get their own filters
+//   6. ResultsSection    the table: one row per opportunity (OpportunityRow), and Previous / Next.
+//                        High schoolers see KindGroups instead on the All tab: cards
+//                        (OpportunityCard) grouped into Programs, Internships, and Research
+//   7. ProfileTip        a one-line tip under the table
 //
 // The Discovery function at the bottom remembers the search, the tab, the sort, and
 // the filters (with useState), and asks the backend again whenever one changes.
@@ -41,7 +46,11 @@ import SiteLogo from "../components/SiteLogo.jsx";
 import ThemeToggle from "../components/ThemeToggle.jsx";
 
 // api() is how pages talk to our backend (src/api.js).
-import { api } from "../api.js";
+// canRetry says if a failed request is worth sending again (the server was busy
+// or waking up), for "Picked for you"
+import { api, canRetry } from "../api.js";
+// A fresh login token, for "Search the web" right after Confirm your age (age.js)
+import { renewLogin } from "../age.js";
 // Your profile, for "For your major" and high school or college (data/profile.js),
 // and saving that choice (LevelPrompt). And the "undecided" choice (data/majors.js)
 import { latestProfile, saveProfile, useMyProfile } from "../data/profile.js";
@@ -159,7 +168,13 @@ function checklistOf(job) {
 // your profile), majorIgnored (true if "For your major" was skipped, because
 // the backend has no words to look for in the major you typed, see FilterBar),
 // near (where the "City or state" box was found on the map, or null),
-// suggestions (ways to see more when only a few match, see MoreSuggestions) }
+// suggestions (ways to see more when only a few match, see MoreSuggestions),
+// hiddenForExperience (how many jobs "Hide jobs that ask for experience" left
+// out, or null when the backend doesn't say), nearMe (the city on your profile
+// that "Near me or online" uses; null when your profile has no city we can find,
+// and undefined when the backend doesn't say at all, like the guests' list),
+// grade (a high schooler's grade, from the class year on their profile, or null),
+// gradeIgnored (true when "My grade" was skipped because we can't tell your grade) }
 async function fetchPage(path, page) {
   const body = await api(path + (page > 1 ? "&page=" + page : ""));
   // Our backend always sends a list. Anything else didn't come from it
@@ -176,12 +191,35 @@ async function fetchPage(path, page) {
     majorIgnored: body.major_ignored === true,
     near: body.near ?? null,
     suggestions: Array.isArray(body.suggestions) ? body.suggestions : [],
+    hiddenForExperience: typeof body.hidden_for_experience === "number" ? body.hidden_for_experience : null,
+    // "in" checks if the answer has near_me at all, so a null (no city) stays
+    // different from "the backend didn't say" (undefined)
+    nearMe: "near_me" in body ? body.near_me : undefined,
+    grade: typeof body.grade === "number" ? body.grade : null,
+    gradeIgnored: body.grade_ignored === true,
   };
 }
 
 // The filters before you change any (see FilterBar). within is how many miles
-// around the city in "City or state" (25, like most job sites start at)
-const noFilters = { level: "", setting: "", posted: "", deadline: "", paidOnly: false, include: "", exclude: "", location: "", within: "25" };
+// around the city in "City or state" (25, like most job sites start at).
+// The last four are on/off: "Hide jobs that ask for experience" (college
+// students), and the high schoolers' "Free or paid only", "Near me or online",
+// and "My grade" (their "Deadline soon" is deadline: "soon")
+const noFilters = {
+  level: "",
+  setting: "",
+  posted: "",
+  deadline: "",
+  paidOnly: false,
+  include: "",
+  exclude: "",
+  location: "",
+  within: "25",
+  hideExperience: false,
+  freeOrPaid: false,
+  nearMe: false,
+  myGrade: false,
+};
 
 // Everything the page is showing, written as a web address's "?a=1&b=2" part
 // for the backend. URLSearchParams takes care of spaces and odd letters.
@@ -202,6 +240,11 @@ function queryFor({ search, picked, sortBy, filters, forMajor, withRelated, hidd
   // the distance only matters with a city, and 25 is the backend's default too
   if (filters.location.trim() && filters.within !== "25") query.set("within", filters.within);
   if (filters.paidOnly) query.set("paid", "true");
+  // the on/off filters (see noFilters above; backend/src/jobs.ts explains each one)
+  if (filters.hideExperience) query.set("experience", "hide");
+  if (filters.freeOrPaid) query.set("cost", "free-or-paid");
+  if (filters.nearMe) query.set("near_me", "1");
+  if (filters.myGrade) query.set("grade", "mine");
   for (const company of hidden) query.append("hide", company);
   return query.toString();
 }
@@ -679,6 +722,321 @@ function NewMatches(props) {
   );
 }
 
+// ---------- "Picked for you" (step 5) ----------
+// 3 opportunities that fit you best, as cards near the top of the page, and
+// "Show different ones" for the next 3. The backend picks them from your
+// profile (GET /api/jobs/picked, backend/src/picks.ts): never one on your
+// tracker, from a company you've hidden, found by the web search, or asking
+// for years of experience. They don't follow the filters on the page (they're
+// picked for you, not for the search), so changing a filter doesn't reload them.
+
+// The address for one set of picks: round 0 is the first 3, round 1 the next 3,
+// and so on. Each hidden company is its own "hide=...", like the list's
+function picksPath(round, hidden) {
+  const query = new URLSearchParams();
+  query.set("round", String(round));
+  for (const company of hidden) query.append("hide", company);
+  return "/jobs/picked?" + query.toString();
+}
+
+// The backend's answer, in the page's shape: { jobs (each like the list's, see
+// toOpportunity), round (the set it sent), rounds (how many sets there are),
+// ignored ("level": you haven't said high school or college yet; "profile": a
+// college student with no major and fewer than 2 skills; or null), level }.
+// Anything that isn't a list of jobs didn't come from our backend
+function readPicks(body) {
+  if (!Array.isArray(body.jobs)) throw new Error("Couldn't reach the server. Try again in a minute.");
+  return {
+    jobs: body.jobs.map(toOpportunity),
+    round: Number.isInteger(body.round) ? body.round : 0,
+    rounds: Number.isInteger(body.rounds) ? body.rounds : 0,
+    ignored: body.ignored === "level" || body.ignored === "profile" ? body.ignored : null,
+    level: body.level === "high-school" ? "high-school" : "college",
+  };
+}
+
+// The line under "Picked for you": how they were picked, from what your profile
+// says, with a link to My info when adding something would give better picks.
+// props.count is how many cards there are (3, or fewer near the end of the
+// list), props.highSchool is true for a high schooler, props.hasMajor is true
+// when your profile has a major, and props.skillCount is how many skills it has.
+// The words for one card are a little different ("It doesn't ask" instead of
+// "None ask"). The links are underlined (discovery-inline-link), so inside a
+// sentence they don't rely on color alone (WCAG). {" "} keeps the space before them
+function PicksIntro(props) {
+  const one = props.count === 1;
+  const what = one ? "1 opportunity" : props.count + " opportunities";
+  const noneAsk = one ? "It doesn't ask for experience." : "None ask for experience.";
+  const thatDont = one ? "that doesn't ask for experience" : "that don't ask for experience";
+  // "Add skills on My info for better picks." (a link to My info's Skills box)
+  const addSkills = (
+    <>
+      <Link to="/my-info#skills" className="discovery-inline-link">
+        Add skills on My info for better picks
+      </Link>
+      .
+    </>
+  );
+  if (props.highSchool) {
+    return props.skillCount > 0 ? (
+      what + " open to high school students, picked from your skills and where you live. " + noneAsk
+    ) : (
+      <>
+        {what} open to high school students {thatDont}. {addSkills}
+      </>
+    );
+  }
+  if (props.hasMajor) {
+    return props.skillCount > 0 ? (
+      what + " for college students in your major, picked from your skills and where you live. " + noneAsk
+    ) : (
+      <>
+        {what} for college students in your major {thatDont}. {addSkills}
+      </>
+    );
+  }
+  // No major, but at least 2 skills (with fewer, the backend says "profile" instead)
+  return (
+    <>
+      {what} for college students that {one ? "names" : "name"} at least 2 of your skills. {noneAsk}{" "}
+      <Link to="/my-info#basics" className="discovery-inline-link">
+        Add your major on My info for better picks
+      </Link>
+      .
+    </>
+  );
+}
+
+// "Picked for you": the heading, the line under it (PicksIntro), the cards
+// (OpportunityCard), and "Show different ones" with its message.
+// What's passed in:
+//   isGuest      true when nobody is logged in. Guests never get picks (they're
+//                picked from a profile): on the high school list (props.forGuests,
+//                a counselor's ?level=high-school link) they see the heading and
+//                a link to sign up instead, and nothing anywhere else
+//   level        the level on your profile ("high-school", "college", or ""): when
+//                you pick one ("Where are you in school?"), the picks load again
+//   hasMajor, skillCount   for the words under the heading (see PicksIntro)
+//   hidden       the companies you've hidden, and onHide hides one more
+//                ("Hide jobs from ..." in a card's pop-up)
+//   tries        goes up after Refresh or "Try again", which load the picks again too
+function PickedForYou(props) {
+  const isGuest = props.isGuest === true;
+  // The backend's answer (see readPicks), or null until the first one arrives
+  const [answer, setAnswer] = useState(null);
+  // true while "Show different ones" is loading: the button is aria-disabled then
+  const [loading, setLoading] = useState(false);
+  // What the status line under the cards says (read out by screen readers). Only
+  // "Show different ones" changes it: the picks loading again by themselves
+  // (after hiding a company, or Refresh) aren't read out, since you didn't ask
+  const [message, setMessage] = useState("");
+  // true once there's been more than one set of picks. The button then stays,
+  // even if a later answer has only one set, so it never disappears while the
+  // keyboard focus is on it (WCAG)
+  const [showButton, setShowButton] = useState(false);
+  // Counts the requests for picks (a reload, or a button press). Only the newest
+  // one's answer is used, so a late answer can't replace a newer one (like
+  // listRequest in DiscoveryPage). A ref, because changing it doesn't need a redraw
+  const request = useRef(0);
+  // The set on screen now, so loading again (after hiding a company) asks for the same one
+  const round = useRef(0);
+  // The "Picked for you" heading: the keyboard focus goes there after hiding a company
+  const headingRef = useRef(null);
+  // The hidden companies as text, so the picks only load again when the list
+  // really changes (see the useEffect below)
+  const hiddenText = JSON.stringify(props.hidden);
+  // The shelf itself, to check whether one of its pop-ups is open (see below)
+  const shelfRef = useRef(null);
+
+  // Loads the picks when the page opens, and again when your level or your
+  // hidden companies change, or after Refresh. It waits 0.3 seconds like the
+  // list, so hiding two companies quickly is one request
+  useEffect(() => {
+    if (isGuest) return;
+    // true once this is out of date (see the cleanup at the bottom)
+    let ignore = false;
+    // The shelf has no "Try again" button (it just doesn't show when loading
+    // fails), so a load that fails because the server is busy or still waking up
+    // (our free server sleeps when nobody's used it for a while) tries again by
+    // itself: 5 seconds later, then 15 (canRetry in api.js says which failures)
+    const waits = [300, 5000, 15000];
+    let timer;
+    function load(attempt) {
+      timer = setTimeout(() => send(attempt), waits[attempt]);
+    }
+    function send(attempt) {
+      const thisRequest = ++request.current;
+      api(picksPath(round.current, JSON.parse(hiddenText)))
+        .then((body) => {
+          if (ignore || request.current !== thisRequest) return;
+          // A card's pop-up is open (say, Refresh finished while you were saving a
+          // job): keep these cards, or the pop-up would vanish from under you and
+          // take the keyboard focus with it (WCAG). The next reload catches up
+          if (shelfRef.current?.querySelector("dialog[open]")) return;
+          const next = readPicks(body);
+          round.current = next.round;
+          setAnswer(next);
+          if (next.rounds > 1) setShowButton(true);
+          // If this replaced a "Show different ones" that was still loading,
+          // that one is over: the button works again, and nothing is read out
+          setLoading(false);
+          setMessage("");
+        })
+        .catch((error) => {
+          // The real reason goes to the console (F12). If no picks have loaded
+          // yet, the shelf just doesn't show (see below); if some have, they stay
+          console.error("Loading picks failed:", error);
+          if (ignore || request.current !== thisRequest) return;
+          // busy or waking up: try again a little later (see waits above)
+          if (canRetry(error) && attempt + 1 < waits.length) {
+            load(attempt + 1);
+            return;
+          }
+          setLoading(false);
+          setMessage("");
+        });
+    }
+    load(0);
+    return () => {
+      ignore = true;
+      clearTimeout(timer);
+    };
+  }, [isGuest, props.level, hiddenText, props.tries]);
+
+  // "Show different ones": asks for the next set. The button stays on the page
+  // the whole time (aria-disabled, not disabled, which would drop the keyboard
+  // focus), and the status line says what's happening (WCAG)
+  async function showDifferent() {
+    // Already loading: ignore the press (see aria-disabled on the button)
+    if (loading) return;
+    const wanted = answer.round + 1;
+    const thisRequest = ++request.current;
+    setLoading(true);
+    setMessage("Loading different picks…");
+    try {
+      const next = readPicks(await api(picksPath(wanted, props.hidden)));
+      // A newer request took over (it sets loading and the message itself)
+      if (request.current !== thisRequest) return;
+      round.current = next.round;
+      setAnswer(next);
+      if (next.rounds > 1) setShowButton(true);
+      // After the last set, the backend starts over at the first: then the set
+      // it sent isn't the one asked for
+      const count = next.jobs.length;
+      setMessage(
+        next.round !== wanted
+          ? "That's all of them. Showing the first picks again."
+          : "Showing " + count + " different " + (count === 1 ? "pick" : "picks") + ".",
+      );
+    } catch (error) {
+      // The cards on screen stay, and the line says what happened
+      console.error("Loading different picks failed:", error);
+      if (request.current !== thisRequest) return;
+      setMessage("Couldn't load different picks. Check your connection, then try again.");
+    }
+    setLoading(false);
+  }
+
+  // "Hide jobs from ..." in a card's pop-up: the page hides the company (its
+  // cards go away right away, see shown below, and the picks load again without
+  // it). The card you were on is gone, so the keyboard focus goes to the heading
+  // instead of dropping to the top of the page (WCAG)
+  function hideFromPicks(company) {
+    props.onHide(company);
+    headingRef.current?.focus();
+  }
+
+  // Guests: only on the high school list, with a way to get picks
+  if (isGuest) {
+    if (!props.forGuests) return null;
+    return (
+      <section className="discovery-picked" aria-labelledby="discovery-picked-title">
+        <h2 id="discovery-picked-title" className="discovery-picked-title">
+          Picked for you
+        </h2>
+        <p className="discovery-picked-intro">
+          <Link to="/signup" className="discovery-text-link">
+            Sign up to get 3 picks
+            <ArrowIcon />
+          </Link>
+        </p>
+      </section>
+    );
+  }
+
+  // Nothing yet (or the first load failed), or you haven't said high school or
+  // college yet: no shelf ("Where are you in school?" above asks first)
+  if (answer === null || answer.ignored === "level") return null;
+
+  // The picks, minus companies you've just hidden (the new picks are on their way)
+  const hiddenNames = props.hidden.map((name) => name.toLowerCase());
+  const shown = answer.jobs.filter((job) => !hiddenNames.includes(String(job.organization).toLowerCase()));
+
+  return (
+    // aria-labelledby names the shelf with its heading (WCAG)
+    <section className="discovery-picked" aria-labelledby="discovery-picked-title" ref={shelfRef}>
+      <div className="discovery-picked-head">
+        {/* tabIndex -1 lets hideFromPicks move the focus here, without making
+            it a stop when you press Tab (WCAG) */}
+        <h2 id="discovery-picked-title" className="discovery-picked-title" tabIndex={-1} ref={headingRef}>
+          Picked for you
+        </h2>
+        <p className="discovery-picked-intro">
+          {answer.ignored === "profile" ? (
+            // Not enough on the profile to pick from: what to add, as a link
+            <>
+              <Link to="/my-info#basics" className="discovery-inline-link">
+                Add your major, or at least 2 skills, on My info to get 3 picks
+              </Link>
+              .
+            </>
+          ) : answer.jobs.length === 0 ? (
+            "No picks right now. New listings come in every day, so check back soon."
+          ) : (
+            <PicksIntro
+              count={answer.jobs.length}
+              highSchool={answer.level === "high-school"}
+              hasMajor={props.hasMajor}
+              skillCount={props.skillCount}
+            />
+          )}
+        </p>
+      </div>
+
+      {/* The cards. Each one's pop-up title id starts with its own prefix (see OpportunityCard) */}
+      {shown.length > 0 && (
+        // role="list": Safari's screen reader stops calling a list a list once
+        // its bullets are hidden (list-style: none), so this says it again (WCAG)
+        <ul className="discovery-card-list" role="list">
+          {shown.map((opportunity) => (
+            <OpportunityCard
+              key={opportunity.id}
+              opportunity={opportunity}
+              onHide={hideFromPicks}
+              idPrefix="discovery-picked-dialog-title-"
+            />
+          ))}
+        </ul>
+      )}
+
+      {/* "Show different ones" (only when there's more than one set), and the
+          status line. The line is always on the page, even when it's empty,
+          because screen readers only read a role="status" out when its words
+          CHANGE (WCAG) */}
+      <div className="discovery-picked-more">
+        {showButton && (
+          <button type="button" className="discovery-outline-button" aria-disabled={loading} onClick={showDifferent}>
+            Show different ones
+          </button>
+        )}
+        <p className="discovery-picked-message" role="status">
+          {message}
+        </p>
+      </div>
+    </section>
+  );
+}
+
 // The three summary boxes under the title: how many opportunities match your
 // filters, how many are due soon, and how many are on your tracker. Like the
 // number boxes at the top of a dashboard, so you see the big picture first.
@@ -757,6 +1115,35 @@ function TypeTabs(props) {
           {tab}
         </button>
       ))}
+    </div>
+  );
+}
+
+// "By kind" and "One list", next to the tabs (high schoolers, and guests on the
+// high school list, on the All tab): the cards grouped by kind (KindGroups),
+// or the one table everyone else gets. Drawn like the tabs, as two on/off
+// buttons: aria-pressed tells screen readers which one is on (WCAG).
+// props.oneList is true while "One list" is on, and props.setOneList changes it
+function ViewSwitch(props) {
+  return (
+    // role="group" + aria-label: screen readers hear what the two buttons are for (WCAG)
+    <div className="discovery-tabs discovery-view-switch" role="group" aria-label="How to show opportunities">
+      <button
+        type="button"
+        className={props.oneList ? "discovery-tab" : "discovery-tab discovery-tab-picked"}
+        aria-pressed={!props.oneList}
+        onClick={() => props.setOneList(false)}
+      >
+        By kind
+      </button>
+      <button
+        type="button"
+        className={props.oneList ? "discovery-tab discovery-tab-picked" : "discovery-tab"}
+        aria-pressed={props.oneList}
+        onClick={() => props.setOneList(true)}
+      >
+        One list
+      </button>
     </div>
   );
 }
@@ -1026,14 +1413,14 @@ function ApplyChecklist(props) {
 //
 // What's passed in:
 //   opportunity        the opportunity to show
-//   ref                a reference to the <dialog>, so the row can open it.
+//   ref                a reference to the <dialog>, so the row (or card) can open it.
 //                      (In React 19, "ref" can be passed in like any other prop.)
-//   saved, toggleSave  the same Save on/off as the row's button, and the
-//                      function that flips it (and updates the tracker)
+//   saved, toggleSave  the same Save on/off as the row's (or card's) button, and
+//                      the function that flips it (and updates the tracker)
 //   applyStep          "none", "asked" once Apply was pressed (the pop-up asks
 //                      if you sent your application), "applied" once you said
 //                      Yes, or "later" once you said Not yet
-//   onApply            what Apply runs (it only asks, see OpportunityRow)
+//   onApply            what Apply runs (it only asks, see askIfApplied in useJobActions)
 //   onConfirmApplied   what "Yes, I sent it" runs (it moves the job to
 //                      Submitted on the tracker)
 //   onNotYet           what "Not yet" runs (it keeps the job in Saved on the
@@ -1045,7 +1432,7 @@ function ApplyChecklist(props) {
 //   trackerStage       its column on the tracker ("saved", "preparing",
 //                      "submitted"), or null if it isn't on it
 //   onAddToPrep        what "Add to my prep list" runs, with the step (see
-//                      addStepToPrepList in OpportunityRow); undefined for guests
+//                      addStepToPrepList in useJobActions); undefined for guests
 //
 // { opportunity, ref, saved, ... } below "unpacks" the props: it's a
 // shorter way of writing props.opportunity, props.ref, and so on. It's
@@ -1323,16 +1710,23 @@ const typeTagClass = {
   Program: "discovery-type-tag discovery-type-program",
 };
 
-// One row of the table: one opportunity.
-// props.opportunity is one { } from the opportunities list.
-function OpportunityRow(props) {
-  // A shorter name, so we can write opportunity.title instead of props.opportunity.title.
-  const opportunity = props.opportunity;
-  // When it was posted (see postedOf near the top of this file)
-  const posted = postedOf(opportunity);
-  // true when you can't apply anymore (see isClosed near the top of this file)
-  const closed = isClosed(opportunity);
-
+// ---------- What one job's buttons do (a row of the table, or a card) ----------
+// useJobActions is our own "hook": a function whose name starts with "use", so it
+// can use useState and useRef like a component does. The table's rows
+// (OpportunityRow) and the cards (OpportunityCard, in "Picked for you" and the
+// high schoolers' groups) both call it, so Save, Apply, "Did you send it?", and
+// the prep list work the same way in both, without writing them twice.
+// opportunity is the job, and isGuest is true when nobody is logged in.
+// It gives back everything the row or card needs:
+//   saved, toggleSave           the Save on/off, and what pressing it does
+//   announcement                what screen readers hear after Save
+//   askedToSignUp               true once a guest pressed Save
+//   applyStep, askIfApplied,
+//   confirmApplied, notYet      the "Did you send your application?" steps
+//   addStepToPrepList           "Add to my prep list" in "Can I apply?"
+//   trackerNotes, trackerStage  this job's notes and column on the tracker
+//   dialogRef                   a reference to this job's pop-up, so View can open it
+function useJobActions(opportunity, isGuest) {
   // The Save button (on/off) is "on" while this job is on the Application
   // tracker. It reads the tracker's list instead of remembering its own, so it
   // stays right when the list changes some other way: your account's list
@@ -1346,11 +1740,9 @@ function OpportunityRow(props) {
   const trackerItem = trackerItems.find((item) => item.id === opportunity.id);
   const trackerNotes = trackerItem?.notes ?? "";
   const trackerStage = trackerItem?.stage ?? null;
-  // What screen readers hear after Save is pressed (see the end of the row)
+  // What screen readers hear after Save is pressed (see the end of the row or card)
   const [announcement, setAnnouncement] = useState("");
-  // true when nobody is logged in (see "Guests" near the top of this file)
-  const isGuest = props.isGuest === true;
-  // true once a guest pressed Save: the row and the pop-up then say how to sign up
+  // true once a guest pressed Save: the row (or card) and the pop-up then say how to sign up
   const [askedToSignUp, setAskedToSignUp] = useState(false);
   // Where Apply is at in the pop-up: "none", "asked" (Apply was pressed, and
   // the pop-up asks if you sent your application), "applied" (you said Yes),
@@ -1394,7 +1786,7 @@ function OpportunityRow(props) {
     setApplyStep("later");
   }
 
-  // Runs when Save is pressed, in the row or in the pop-up.
+  // Runs when Save is pressed, in the row (or card) or in the pop-up.
   // Saving puts the job in the tracker's "Saved" column; pressing again
   // ("Saved") takes it off the tracker. Either way, it's saved to your account.
   // The title, company, deadline, and initials are kept with it, so the
@@ -1423,8 +1815,54 @@ function OpportunityRow(props) {
     return addToPrepList(opportunity.id, trackerDetails, step);
   }
 
-  // A reference to this row's pop-up, so "View" can open it
+  // A reference to this job's pop-up, so "View" can open it
   const dialogRef = useRef(null);
+
+  return {
+    saved,
+    toggleSave,
+    announcement,
+    askedToSignUp,
+    applyStep,
+    askIfApplied,
+    confirmApplied,
+    notYet,
+    addStepToPrepList,
+    trackerNotes,
+    trackerStage,
+    dialogRef,
+  };
+}
+
+// One row of the table: one opportunity.
+// props.opportunity is one { } from the opportunities list.
+function OpportunityRow(props) {
+  // A shorter name, so we can write opportunity.title instead of props.opportunity.title.
+  const opportunity = props.opportunity;
+  // When it was posted (see postedOf near the top of this file)
+  const posted = postedOf(opportunity);
+  // true when you can't apply anymore (see isClosed near the top of this file)
+  const closed = isClosed(opportunity);
+  // true when nobody is logged in (see "Guests" near the top of this file)
+  const isGuest = props.isGuest === true;
+  // What Save, Apply, and the pop-up do (see useJobActions above). The { } on the
+  // left "unpacks" what it gives back into separate names, so the rest of the row
+  // can write saved instead of actions.saved
+  const {
+    saved,
+    toggleSave,
+    announcement,
+    askedToSignUp,
+    applyStep,
+    askIfApplied,
+    confirmApplied,
+    notYet,
+    addStepToPrepList,
+    trackerNotes,
+    trackerStage,
+    dialogRef,
+  } = useJobActions(opportunity, isGuest);
+
   // A reference to this row's View button (see the useEffect below)
   const viewButtonRef = useRef(null);
 
@@ -1445,7 +1883,9 @@ function OpportunityRow(props) {
       dialogRef.current.showModal();
       onOpened();
     }
-  }, [openOnArrival, onOpened]);
+    // (dialogRef comes from useJobActions, so it's listed too. A ref is the same
+    // object on every draw, so it never makes this run again by itself)
+  }, [openOnArrival, onOpened, dialogRef]);
 
   return (
     <tr className="discovery-row">
@@ -1594,6 +2034,163 @@ function OpportunityRow(props) {
         />
       </td>
     </tr>
+  );
+}
+
+// One card: one opportunity, in "Picked for you" (PickedForYou) and in the high
+// schoolers' groups (KindGroups). It does everything a row of the table does
+// (useJobActions above), in a box instead of a row: the title (it opens the
+// pop-up), the company, the kind of job and how well it fits you, then three
+// facts (what it costs or pays, when to apply by, and where), then Save and View.
+// props.opportunity is the job, props.isGuest is true when nobody is logged in,
+// props.onHide is "Hide jobs from ..." in its pop-up, and props.idPrefix starts
+// the id of its pop-up's title. The same job can be in the table, the shelf, and
+// a group at once, and an id must never be on a page twice (aria-labelledby has
+// to find the right title, WCAG), so each place passes its own.
+// (A card never uses the table's classes, discovery-row or discovery-table:
+// other parts of the site, and the tests, look for those to find the table's rows)
+function OpportunityCard(props) {
+  const opportunity = props.opportunity;
+  // true when you can't apply anymore (see isClosed near the top of this file)
+  const closed = isClosed(opportunity);
+  // true when nobody is logged in (see "Guests" near the top of this file)
+  const isGuest = props.isGuest === true;
+  // The same Save, Apply, and pop-up as a row of the table (see useJobActions)
+  const {
+    saved,
+    toggleSave,
+    announcement,
+    askedToSignUp,
+    applyStep,
+    askIfApplied,
+    confirmApplied,
+    notYet,
+    addStepToPrepList,
+    trackerNotes,
+    trackerStage,
+    dialogRef,
+  } = useJobActions(opportunity, isGuest);
+
+  return (
+    <li className="discovery-card">
+      {/* The top: the square logo, then the title, the company, and the tags */}
+      <div className="discovery-role">
+        {/* The square logo (decoration: the name is in the words) */}
+        <span className="discovery-logo" aria-hidden="true">
+          {opportunity.initials}
+        </span>
+        <div className="discovery-role-words">
+          {/* The title is a heading (h3, under the shelf's or the group's h2), so
+              screen reader users can jump from card to card. Inside it is a
+              button, because pressing the title opens the pop-up (aria-haspopup
+              tells screen readers a pop-up will open, WCAG) */}
+          <h3>
+            <button
+              type="button"
+              className="discovery-role-title"
+              aria-haspopup="dialog"
+              onClick={() => dialogRef.current.showModal()}
+            >
+              {opportunity.title}
+            </button>
+          </h3>
+          <span className="discovery-role-org">
+            {opportunity.organization} · via <SourceName source={opportunity.source} />
+          </span>
+          {/* The kind of job (the same colored tag as the table) and how well it fits you */}
+          <span className="discovery-card-tags">
+            <span className={typeTagClass[opportunity.type]}>{opportunity.type}</span>
+            {opportunity.fit?.score != null && <span className="discovery-fit">{opportunity.fit.score}% fit</span>}
+          </span>
+        </div>
+      </div>
+
+      {/* The three facts, as labels and values (dl = description list). Each one
+          says so when the job doesn't list it, instead of leaving a gap */}
+      <dl className="discovery-card-facts">
+        {/* What it pays, or for a program, what it costs ("Costs $4,000", "Free") */}
+        <dt>Cost or pay</dt>
+        <dd>{opportunity.pay ?? "Not listed"}</dd>
+        <dt>Apply by</dt>
+        <dd>
+          <span className="discovery-apply-by">
+            {opportunity.deadline ? (
+              // <time> marks this as a date for computers
+              <time dateTime={opportunity.deadline}>
+                {formatDate(opportunity.deadline, { month: "short", day: "numeric", year: "numeric" })}
+              </time>
+            ) : (
+              "No deadline listed"
+            )}
+            {/* "Due soon" within a week, "Closed" once you can't apply anymore
+                (the same as the table). Written out, not only a color (WCAG) */}
+            {!closed && isDueWithin(opportunity.deadline, 7) && <span className="discovery-due-tag">Due soon</span>}
+            {closed && <span className="discovery-due-tag discovery-closed-tag">Closed</span>}
+          </span>
+        </dd>
+        <dt>Where</dt>
+        <dd>{opportunity.place}</dd>
+      </dl>
+
+      {/* Save and View, the same buttons as a row of the table: aria-label says
+          which job (every card has them), starting with the word you see, so
+          voice control still works (WCAG). For guests Save isn't an on/off (no
+          aria-pressed): it shows the sign-up note */}
+      <span className="discovery-actions">
+        <button
+          type="button"
+          className="discovery-outline-button discovery-small-button"
+          aria-pressed={isGuest ? undefined : saved}
+          aria-label={(saved ? "Saved " : "Save ") + opportunity.title}
+          onClick={toggleSave}
+        >
+          <BookmarkIcon />
+          {saved ? "Saved" : "Save"}
+        </button>
+        <button
+          type="button"
+          className="discovery-solid-button discovery-small-button"
+          aria-label={"View " + opportunity.title}
+          aria-haspopup="dialog"
+          onClick={() => dialogRef.current.showModal()}
+        >
+          View
+          <ArrowIcon />
+        </button>
+      </span>
+
+      {/* What screen readers hear after Save, like a row of the table. For
+          guests it's on screen, under the buttons, since it has the Sign up and
+          Log in links: empty until Save is pressed */}
+      {isGuest ? (
+        <span className="discovery-guest-note" role="status">
+          {askedToSignUp && <SignUpNote />}
+        </span>
+      ) : (
+        <span className="sr-only" role="status">
+          {announcement}
+        </span>
+      )}
+
+      {/* The pop-up, hidden until it's opened (see OpportunityDialog) */}
+      <OpportunityDialog
+        opportunity={opportunity}
+        ref={dialogRef}
+        saved={saved}
+        toggleSave={toggleSave}
+        applyStep={applyStep}
+        onApply={askIfApplied}
+        onConfirmApplied={confirmApplied}
+        onNotYet={notYet}
+        onHide={props.onHide}
+        idPrefix={props.idPrefix}
+        isGuest={isGuest}
+        askedToSignUp={askedToSignUp}
+        trackerNotes={trackerNotes}
+        trackerStage={trackerStage}
+        onAddToPrep={isGuest ? undefined : addStepToPrepList}
+      />
+    </li>
   );
 }
 
@@ -1896,6 +2493,196 @@ function ResultsBody(props) {
   );
 }
 
+// ---------- High schoolers: cards grouped by kind (step 5) ----------
+// Instead of one long table, high schoolers (and guests on the high school list)
+// see their opportunities in three groups on the All tab: Programs,
+// Internships, and Research, 3 cards each, with "See all" to open the table for
+// that kind. ("One list", next to the tabs, switches back to the table.)
+// Co-ops aren't grouped (high schoolers can rarely do one); they're still in
+// One list and in "Match your filters".
+
+// The groups, in order: the tab "See all" switches to, the heading, and the
+// words for one and for many ("See all 24 programs")
+const groupKinds = [
+  { tab: "Program", title: "Programs", one: "program", many: "programs" },
+  { tab: "Internship", title: "Internships", one: "internship", many: "internships" },
+  { tab: "Research", title: "Research", one: "research position", many: "research positions" },
+];
+
+// The words on a group's "See all" button. total is how many match, or null for
+// guests (the public list doesn't say how many)
+function seeAllWords(kind, total) {
+  if (total === null) return "See all " + kind.many;
+  if (total === 1) return "See the 1 " + kind.one;
+  return "See all " + total.toLocaleString() + " " + kind.many;
+}
+
+// The three groups. What's passed in:
+//   queries   one address per group (in groupKinds' order), made like the list's
+//             with that kind's tab picked, so each group follows the search, the
+//             filters, Sort, and "Show only these" (see DiscoveryPage)
+//   tries     goes up after Refresh or "Try again": the groups load again too
+//   isGuest   true when nobody is logged in (the cards then work the guest way)
+//   hidden, onHide   the hidden companies, and "Hide jobs from ..." in a card's pop-up
+//   onSeeAll  what "See all" runs, with the group's tab (it switches to the table)
+//   onRetry   "try again" when a group couldn't load (the groups load again)
+//   fallback  what to show instead when all three groups are empty: the table
+//             (ResultsSection), which then shows any co-ops, or "No opportunities
+//             match" with its "Clear filters"
+function KindGroups(props) {
+  // The addresses as one piece of text, so the groups only load again when one really changes
+  const key = props.queries.join("\n");
+  // What the backend sent: { key (which addresses it's for), kinds: one { list
+  // (the first 3), total, failed } per group }, or null until the first answer
+  const [groups, setGroups] = useState(null);
+  // The groups on screen, to check whether one of their pop-ups is open (see below)
+  const groupsRef = useRef(null);
+  // What the last answer showed: null before the first one, then true (all three
+  // empty, so the table shows instead) or false (the groups). See the focus fix below
+  const lastShown = useRef(null);
+  // true when all three groups are empty (or couldn't be loaded): the table instead
+  const allEmpty = groups !== null && groups.kinds.every((group) => group.list.length === 0);
+
+  // Switching between the groups and the table removes whatever had the keyboard
+  // focus (say, "Clear filters" in the table's "No opportunities match", or a card
+  // that "Hide jobs from ..." took away), and the focus would drop to the top of
+  // the page. So when that happens, it goes to the first heading of what's shown
+  // now (WCAG). Not on the first answer: nothing had the focus yet
+  useEffect(() => {
+    if (groups === null) return;
+    const before = lastShown.current;
+    lastShown.current = allEmpty;
+    if (before === null || before === allEmpty) return;
+    if (document.activeElement && document.activeElement !== document.body) return;
+    const heading = allEmpty ? document.getElementById("discovery-results-title") : document.querySelector(".discovery-group-title");
+    heading?.focus();
+  }, [groups, allEmpty]);
+
+  // Loads the three groups at once whenever the filters change (and after
+  // Refresh or "Try again"). It waits 0.3 seconds like the list, so typing a
+  // word is one set of requests, not one per letter. Promise.allSettled waits
+  // for all three, even when one fails, so one group failing doesn't lose the
+  // other two. The old cards stay on screen until the new ones arrive
+  useEffect(() => {
+    let ignore = false;
+    const timer = setTimeout(() => {
+      Promise.allSettled(key.split("\n").map((query) => fetchPage(query, 1))).then((answers) => {
+        if (ignore) return;
+        // A card's pop-up is open (say, Refresh finished while you were saving a
+        // job): keep these cards, or the pop-up would vanish from under you and
+        // take the keyboard focus with it (WCAG). The next change catches up
+        if (groupsRef.current?.querySelector("dialog[open]")) return;
+        setGroups({
+          key: key,
+          kinds: answers.map((answer) =>
+            answer.status === "fulfilled"
+              ? { list: answer.value.list.slice(0, 3), total: answer.value.total, failed: false }
+              : { list: [], total: null, failed: true },
+          ),
+        });
+      });
+    }, 300);
+    return () => {
+      ignore = true;
+      clearTimeout(timer);
+    };
+  }, [key, props.tries]);
+
+  // All three empty (or couldn't be loaded): the table instead (see fallback above)
+  if (allEmpty) return props.fallback;
+
+  // true while the groups on screen are for older filters
+  const updating = groups !== null && groups.key !== key;
+  // Companies you've just hidden: their cards go away right away
+  const hiddenNames = props.hidden.map((name) => name.toLowerCase());
+
+  // What screen readers hear when the groups change: "Updating...", then how
+  // many match in each group (or, for guests, which groups are showing)
+  let statusWords = "";
+  if (updating) {
+    statusWords = "Updating...";
+  } else if (groups !== null) {
+    const counts = groupKinds.map((kind, index) => {
+      const total = groups.kinds[index].total;
+      return total === null ? null : total.toLocaleString() + " " + (total === 1 ? kind.one : kind.many);
+    });
+    statusWords = counts.includes(null)
+      ? "Showing the newest programs, internships, and research positions."
+      : counts[0] + ", " + counts[1] + ", and " + counts[2] + " match.";
+  }
+
+  return (
+    <div className="discovery-groups" ref={groupsRef}>
+      {/* One status line for all three groups, always on the page, so screen
+          readers hear it when its words change (WCAG) */}
+      <p className="sr-only" role="status">
+        {statusWords}
+      </p>
+      {groups === null ? (
+        // The first answer is still on its way
+        <LoadingRows words="Loading opportunities..." />
+      ) : (
+        groupKinds.map((kind, index) => {
+          const group = groups.kinds[index];
+          const shown = group.list.filter((job) => !hiddenNames.includes(String(job.organization).toLowerCase()));
+          // The heading's id, for aria-labelledby, and to move the focus there
+          const headingId = "discovery-group-title-" + kind.many.replace(/ /g, "-");
+          return (
+            // aria-labelledby names each group with its heading (WCAG)
+            <section key={kind.tab} className="discovery-group" aria-labelledby={headingId}>
+              <div className="discovery-group-head">
+                {/* tabIndex -1 lets the code below move the focus here, without
+                    making it a stop when you press Tab (WCAG) */}
+                <h2 id={headingId} className="discovery-group-title" tabIndex={-1}>
+                  {kind.title}
+                </h2>
+                {/* "See all 24 programs": the table, on that kind's tab */}
+                {group.list.length > 0 && (
+                  <button type="button" className="discovery-outline-button" onClick={() => props.onSeeAll(kind.tab)}>
+                    {seeAllWords(kind, group.total)}
+                  </button>
+                )}
+              </div>
+              {group.failed ? (
+                // A "Try again" right here: the table's own one isn't on screen
+                <p className="discovery-tip">
+                  Couldn't load {kind.many} right now. Check your connection, then{" "}
+                  <button type="button" className="discovery-inline-link" onClick={props.onRetry}>
+                    try again
+                  </button>
+                  .
+                </p>
+              ) : shown.length === 0 ? (
+                <p className="discovery-tip">No {kind.many} match these filters.</p>
+              ) : (
+                // role="list": Safari's screen reader stops calling a list a list
+                // once its bullets are hidden (list-style: none) (WCAG)
+                <ul className="discovery-card-list" role="list">
+                  {shown.map((opportunity) => (
+                    <OpportunityCard
+                      key={opportunity.id}
+                      opportunity={opportunity}
+                      isGuest={props.isGuest}
+                      // "Hide jobs from ...": the card is gone, so the keyboard
+                      // focus goes to its group's heading instead of dropping to
+                      // the top of the page (WCAG)
+                      onHide={(company) => {
+                        props.onHide(company);
+                        document.getElementById(headingId)?.focus();
+                      }}
+                      idPrefix="discovery-card-dialog-title-"
+                    />
+                  ))}
+                </ul>
+              )}
+            </section>
+          );
+        })
+      )}
+    </div>
+  );
+}
+
 // The filters, under the tabs. props.filters is what's picked ({ level, setting,
 // ... }, see noFilters near the top), and props.change(name, value) changes one.
 // "For your major" is a separate on/off (props.forMajor, props.setForMajor),
@@ -1903,11 +2690,37 @@ function ResultsBody(props) {
 // true when the backend couldn't use that major (see fetchPage).
 // props.hidden is the companies you've hidden, and props.unhide shows one again.
 // props.isGuest is true when nobody is logged in: then only the filters the
-// public list knows show (Who it's for, Where, Paid only), see guestQueryFor
+// public list knows show (Who it's for, Where, Paid only), see guestQueryFor.
+// props.hiddenForExperience is how many jobs "Hide jobs that ask for experience"
+// left out (null while it's loading).
+// props.highSchooler is true for a high schooler (step 5): "For your major" is
+// "For your field" for them (a field they're thinking about), and hidden when
+// they're "Undecided / exploring" (props.isUndecided), and Posted, Deadline, and
+// Paid only make way for four on/off filters made for them: "Free or paid only",
+// "Near me or online", "My grade", and "Deadline soon". props.grade is their
+// grade (or null), props.nearMe the city "Near me" uses (null when their profile
+// has none we can find), and props.gradeIgnored is true when "My grade" was
+// skipped (no class year we can read)
 function FilterBar(props) {
   const filters = props.filters;
   // true while a box in "More filters" has something in it, so it starts open
   const moreInUse = filters.include || filters.exclude || filters.location || props.hidden.length > 0;
+  // The high schoolers' note under the filters: what to add on My info when
+  // "Near me or online" or "My grade" can't work yet
+  const nearMissing = props.highSchooler && filters.nearMe && props.nearMe === null;
+  const gradeMissing = props.highSchooler && filters.myGrade && props.gradeIgnored;
+  // The high schoolers' four on/off filters: the words on each, whether it's on,
+  // and what pressing it changes (see change in DiscoveryPage). "My grade" says
+  // which grade, like "My grade (12th)", once we know it
+  // id is the key React tells them apart by. Not the words: "My grade" becomes
+  // "My grade (12th)" once the grade is known, and a changing key would rebuild
+  // the button, dropping the keyboard focus if it's on it (WCAG)
+  const highSchoolChips = [
+    { id: "freeOrPaid", words: "Free or paid only", on: filters.freeOrPaid, flip: () => props.change("freeOrPaid", !filters.freeOrPaid) },
+    { id: "nearMe", words: "Near me or online", on: filters.nearMe, flip: () => props.change("nearMe", !filters.nearMe) },
+    { id: "myGrade", words: props.grade ? "My grade (" + props.grade + "th)" : "My grade", on: filters.myGrade, flip: () => props.change("myGrade", !filters.myGrade) },
+    { id: "deadlineSoon", words: "Deadline soon", on: filters.deadline === "soon", flip: () => props.change("deadline", filters.deadline === "soon" ? "" : "soon") },
+  ];
 
   return (
     // aria-labelledby names the box (WCAG)
@@ -1920,8 +2733,12 @@ function FilterBar(props) {
             link to add one instead. The same link shows when the backend skipped
             the major filter (props.majorIgnored): a typed-in major like "General
             Studies" has no words to look for, so the list shows every field, and
-            picking a major from the list fixes that. Not for guests: it needs a profile */}
-        {!props.isGuest && (props.major && !props.majorIgnored ? (
+            picking a major from the list fixes that. Not for guests: it needs a profile.
+            For a high schooler it's "For your field", and it's left out when
+            they're "Undecided / exploring" (nothing to filter by). High schoolers
+            never get the "Add your major" link either: a field is only a bonus for
+            them, so nobody gets pushed to pick one */}
+        {!props.isGuest && !(props.highSchooler && (props.isUndecided || !props.major || props.majorIgnored)) && (props.major && !props.majorIgnored ? (
           <button
             type="button"
             className="discovery-chip"
@@ -1931,7 +2748,14 @@ function FilterBar(props) {
             {/* The check mark only shows while it's on; the words say the same */}
             {props.forMajor && <span aria-hidden="true">✓ </span>}
             {/* "and related fields" after you pick "Add ... from related fields" */}
-            {props.forMajor && props.withRelated ? "For your major and related fields" : "For your major"} ({props.major})
+            {props.highSchooler
+              ? props.forMajor && props.withRelated
+                ? "For your field and related fields"
+                : "For your field"
+              : props.forMajor && props.withRelated
+                ? "For your major and related fields"
+                : "For your major"}{" "}
+            ({props.major})
           </button>
         ) : (
           <Link to="/my-info#basics" className="discovery-text-link">
@@ -1958,33 +2782,84 @@ function FilterBar(props) {
             <option value="on-site">On-site</option>
           </select>
         </label>
-        {/* Posted and Deadline: not for guests, the public list doesn't know them */}
-        {!props.isGuest && (
+        {props.highSchooler ? (
+          // High schoolers: their four on/off filters, drawn like "For your
+          // major" (and after it). aria-pressed tells screen readers if each is
+          // on, and the check mark shows it on screen (WCAG)
+          highSchoolChips.map((chip) => (
+            <button key={chip.id} type="button" className="discovery-chip" aria-pressed={chip.on} onClick={chip.flip}>
+              {chip.on && <span aria-hidden="true">✓ </span>}
+              {chip.words}
+            </button>
+          ))
+        ) : (
           <>
-            <label className="discovery-filter">
-              Posted
-              <select className="discovery-sort-select" value={filters.posted} onChange={(e) => props.change("posted", e.target.value)}>
-                <option value="">Any time</option>
-                <option value="day">In the last day</option>
-                <option value="week">In the last week</option>
-                <option value="month">In the last month</option>
-              </select>
+            {/* Posted and Deadline: not for guests, the public list doesn't know them */}
+            {!props.isGuest && (
+              <>
+                <label className="discovery-filter">
+                  Posted
+                  <select className="discovery-sort-select" value={filters.posted} onChange={(e) => props.change("posted", e.target.value)}>
+                    <option value="">Any time</option>
+                    <option value="day">In the last day</option>
+                    <option value="week">In the last week</option>
+                    <option value="month">In the last month</option>
+                  </select>
+                </label>
+                <label className="discovery-filter">
+                  Deadline
+                  <select className="discovery-sort-select" value={filters.deadline} onChange={(e) => props.change("deadline", e.target.value)}>
+                    <option value="">Any</option>
+                    <option value="has">Has a deadline</option>
+                    <option value="soon">Due in the next 2 weeks</option>
+                  </select>
+                </label>
+              </>
+            )}
+            <label className="discovery-check">
+              <input type="checkbox" checked={filters.paidOnly} onChange={(e) => props.change("paidOnly", e.target.checked)} />
+              Paid only
             </label>
-            <label className="discovery-filter">
-              Deadline
-              <select className="discovery-sort-select" value={filters.deadline} onChange={(e) => props.change("deadline", e.target.value)}>
-                <option value="">Any</option>
-                <option value="has">Has a deadline</option>
-                <option value="soon">Due in the next 2 weeks</option>
-              </select>
-            </label>
+            {/* Leaves out jobs whose post asks for a year or more of work
+                experience (an AI read each post), and says how many it left out.
+                Off at first. Not for guests: the public list can't do it */}
+            {!props.isGuest && (
+              <label className="discovery-check">
+                <input type="checkbox" checked={filters.hideExperience} onChange={(e) => props.change("hideExperience", e.target.checked)} />
+                Hide jobs that ask for experience
+                {filters.hideExperience && props.hiddenForExperience !== null && " (" + props.hiddenForExperience.toLocaleString() + " hidden)"}
+              </label>
+            )}
           </>
         )}
-        <label className="discovery-check">
-          <input type="checkbox" checked={filters.paidOnly} onChange={(e) => props.change("paidOnly", e.target.checked)} />
-          Paid only
-        </label>
       </div>
+
+      {/* High schoolers: what to add on My info when "Near me or online" or "My
+          grade" can't work yet. Always on the page (empty most of the time), so
+          screen readers hear it when words arrive (WCAG) */}
+      {props.highSchooler && (
+        <p className="discovery-near" role="status">
+          {nearMissing && (
+            <>
+              Add your city on{" "}
+              <Link to="/my-info#basics" className="discovery-inline-link">
+                My info
+              </Link>{" "}
+              to see jobs near you. Until then, Near me or online shows online ones only.
+            </>
+          )}
+          {nearMissing && gradeMissing && " "}
+          {gradeMissing && (
+            <>
+              Add your class year on{" "}
+              <Link to="/my-info#basics" className="discovery-inline-link">
+                My info
+              </Link>
+              , so My grade knows which grade you're in.
+            </>
+          )}
+        </p>
+      )}
 
       {/* <details> opens and closes by itself, and tells screen readers if it's open.
           Not for guests: the public list can't match words, places, or hidden companies */}
@@ -2096,7 +2971,7 @@ function FilterBar(props) {
 function ProfileTip() {
   return (
     <p className="discovery-tip">
-      Best fit uses your major, skills, and what you're looking for (from My info), and your resume's
+      Best fit uses your major, skills, and what you're looking for (from My info), and your main resume's
       skills and experience. The more you fill in, the better it gets.{" "}
       <Link to="/my-info" className="discovery-text-link">
         Go to My info
@@ -2136,7 +3011,17 @@ function WebSearch(props) {
     setSearching(true);
     setMessage("Searching the web. This usually takes 10 to 30 seconds...");
     try {
-      const body = await api("/web-search", { method: "POST", body: JSON.stringify({ q: words }) });
+      const ask = () => api("/web-search", { method: "POST", body: JSON.stringify({ q: words }) });
+      let body;
+      try {
+        body = await ask();
+      } catch (error) {
+        // 403: the backend didn't see "confirmed 18 or older" (age.js) in the login token. A token
+        // from just before Confirm your age doesn't have it yet, so get a fresh one and try once more
+        if (error.status !== 403) throw error;
+        await renewLogin();
+        body = await ask();
+      }
       const list = Array.isArray(body.jobs) ? body.jobs.map(toOpportunity) : [];
       setFound({ words, list });
       if (list.length === 0) {
@@ -2154,8 +3039,9 @@ function WebSearch(props) {
       if (error.status === 401) {
         // the login ran out while the page was open
         setMessage("Your login has run out. Log in again, then search once more.");
-      } else if (error.status === 400 || error.status === 429 || error.status === 503) {
-        // the backend's own words ("You've used today's 10 web searches...")
+      } else if (error.status === 400 || error.status === 403 || error.status === 429 || error.status === 503) {
+        // the backend's own words ("You've used today's 10 web searches...", or for a 403, to
+        // confirm they're 18 or older first)
         setMessage(error.message || "Web search isn't available right now. Try again later.");
       } else {
         // no answer at all, or the server broke: its words ("Database error") wouldn't help
@@ -2275,7 +3161,16 @@ function DiscoveryPage() {
   // Your profile's major ("" if none, or undecided)
   const profile = useMyProfile();
   const major = profile.data.major === undecided ? "" : profile.data.major.trim();
-  const forMajor = major !== "" && (majorChoice ?? true);
+  // true for a high schooler: you picked "high school" yourself (on My info, in
+  // the welcome guide, or in "Where are you in school?"). They get their own
+  // layout (step 5): cards grouped by kind, and their own filters (see FilterBar)
+  const highSchooler = !isGuest && profile.known && profile.data.level === "high-school";
+  // true when your major is "Undecided / exploring" (then a high schooler gets no "For your field")
+  const isUndecided = profile.data.major === undecided;
+  // "For your major" starts on for a college student with a major. For a high
+  // schooler it's "For your field", a field they're only thinking about, so it
+  // starts off: they're exploring, and it would hide most of what's open to them
+  const forMajor = major !== "" && (majorChoice ?? !highSchooler);
   // "Add ... from related fields" (a "Want more?" button) turns this on: "For
   // your major" then also shows the fields next to it. Turning "For your
   // major" off turns this off too
@@ -2307,14 +3202,42 @@ function DiscoveryPage() {
       ? "college"
       : "";
   const profileLevel = profile.data.level || guessedLevel;
-  // the filters as they show on screen, with that level in them
-  const shownFilters = { ...filters, level: levelChoice ?? profileLevel };
+  // the filters as they show on screen, with that level in them. Only the filters
+  // you can see count: high schoolers get their own four (see FilterBar) instead
+  // of Posted, Deadline, Paid only, and the experience box, and college students
+  // don't get those four. Without this, someone who ticked "Paid only" and then
+  // said "High school" would keep sending it, with no box left to untick it
+  const shownFilters = {
+    ...filters,
+    level: levelChoice ?? profileLevel,
+    ...(highSchooler
+      ? { posted: "", paidOnly: false, hideExperience: false, deadline: filters.deadline === "soon" ? "soon" : "" }
+      : { freeOrPaid: false, nearMe: false, myGrade: false }),
+  };
+
+  // ----- High schoolers: cards grouped by kind (step 5, see KindGroups) -----
+  // true for a high schooler, or a guest on the high school list (like a
+  // counselor's ?level=high-school link)
+  const highSchoolLayout = highSchooler || (isGuest && shownFilters.level === "high-school");
+  // "One list" (next to the tabs): true when you picked the table instead of
+  // the groups. A link to one job ("?job=...") starts on the table, so its row
+  // can open the job's pop-up
+  const [listChoice, setListChoice] = useState(() => searchParams.has("job"));
+  // The groups show on the All tab, unless you picked "One list"
+  const groupedView = highSchoolLayout && picked === "All" && !listChoice;
 
   // Everything above, written for the backend, with the list it's for (see
   // fetchPage): yours (queryFor), or the public one for guests (guestQueryFor)
   const query = isGuest
     ? "/jobs?" + guestQueryFor({ search, picked, filters: shownFilters })
     : "/jobs/for-me?" + queryFor({ search, picked, sortBy, filters: shownFilters, forMajor, withRelated, hidden, addedSince: onlyNew ? since : null });
+  // The same for each of the high schoolers' groups (KindGroups): everything
+  // above, with that group's tab picked instead
+  const groupQueries = groupKinds.map((kind) =>
+    isGuest
+      ? "/jobs?" + guestQueryFor({ search, picked: kind.tab, filters: shownFilters })
+      : "/jobs/for-me?" + queryFor({ search, picked: kind.tab, sortBy, filters: shownFilters, forMajor, withRelated, hidden, addedSince: onlyNew ? since : null }),
+  );
 
   // What the backend sent: { query (which filters it's for), list, total, more,
   // page }. null until the first answer arrives
@@ -2539,6 +3462,26 @@ function DiscoveryPage() {
     saveHidden(next);
   }
 
+  // "See all 24 programs" (in the high schoolers' groups): the table, on that
+  // kind's tab. The button you pressed goes away with the groups, so the
+  // keyboard focus moves to the list's heading once the table is drawn (the
+  // useEffect below), instead of dropping to the top of the page (WCAG).
+  // focusListNext says "move it next time"; a ref, since it doesn't need a redraw
+  const focusListNext = useRef(false);
+  function seeAll(tab) {
+    focusListNext.current = true;
+    setPicked(tab);
+  }
+  // Runs after the page is drawn with the new tab. preventScroll: the
+  // scrollIntoView line does the scrolling (to the list, not to the hidden heading)
+  useEffect(() => {
+    if (!focusListNext.current) return;
+    focusListNext.current = false;
+    const heading = document.getElementById("discovery-results-title");
+    heading?.focus({ preventScroll: true });
+    heading?.closest("section")?.scrollIntoView({ block: "start" });
+  }, [picked]);
+
   // Refresh: asks the server to check the job sites for new listings (at most
   // once every 30 minutes for the whole site), waits for it (checking every 5
   // seconds, for up to 3 minutes), then loads the list again.
@@ -2629,6 +3572,30 @@ function DiscoveryPage() {
   useTrackerSync();
   const trackerCount = trackerItems.filter((item) => trackerJob(item)).length;
 
+  // The table of opportunities. It's made here once, because it shows in two
+  // places: under the filters (most of the time), or inside KindGroups, which
+  // shows it instead of the groups when all three are empty
+  const resultsSection = (
+    <ResultsSection
+      results={shownResults}
+      loadError={loadError}
+      retry={retry}
+      updating={updating}
+      // guests' list is always newest first (the table's name says how it's sorted)
+      sortBy={isGuest ? "newest" : sortBy}
+      showAll={clearFilters}
+      onSuggestion={pickSuggestion}
+      goToPage={goToPage}
+      pageLoading={pageLoading}
+      pageProblem={pageProblem}
+      pageNote={pageNote}
+      openJobId={openJobId}
+      onOpened={clearOpenJob}
+      onHide={hideCompany}
+      isGuest={isGuest}
+    />
+  );
+
   return (
     <>
       <title>Opportunities | ScoutSearch</title>
@@ -2654,6 +3621,22 @@ function DiscoveryPage() {
             <LevelPrompt profile={profile} />
             {/* "3 new matches since your last visit", with "Show only these" (see NewMatches) */}
             <NewMatches count={newCount} since={since} onlyNew={onlyNew} setOnlyNew={chooseOnlyNew} keepShowing={usedOnlyNew} />
+          </>
+        )}
+        {/* "Picked for you": 3 cards picked from your profile. Guests only see
+            it on the high school list, as a link to sign up (see PickedForYou) */}
+        <PickedForYou
+          isGuest={isGuest}
+          forGuests={isGuest && shownFilters.level === "high-school"}
+          level={profile.data.level}
+          hasMajor={major !== ""}
+          skillCount={profile.data.skills.length}
+          hidden={hidden}
+          onHide={hideCompany}
+          tries={tries}
+        />
+        {!isGuest && (
+          <>
             {/* "Search the web" (only once something is typed in the search bar) */}
             <WebSearch search={search} onFound={() => setTries((count) => count + 1)} onHide={hideCompany} hidden={hidden} />
             {/* (loading only while it's still coming: if it couldn't be loaded,
@@ -2666,6 +3649,9 @@ function DiscoveryPage() {
             the public list is always newest first, and Refresh has a daily limit) */}
         <div className="discovery-toolbar">
           <TypeTabs picked={picked} setPicked={setPicked} />
+          {/* "By kind" or "One list": high schoolers (and guests on the high
+              school list), on the All tab only (the other tabs are one kind already) */}
+          {highSchoolLayout && picked === "All" && <ViewSwitch oneList={listChoice} setOneList={setListChoice} />}
 
           {!isGuest && (
             <div className="discovery-refresh">
@@ -2718,26 +3704,32 @@ function DiscoveryPage() {
           inUse={filtersInUse}
           clear={clearFilters}
           isGuest={isGuest}
+          // how many "Hide jobs that ask for experience" left out (null while new filters load)
+          hiddenForExperience={results && !updating ? results.hiddenForExperience : null}
+          // the high schoolers' filters (step 5)
+          highSchooler={highSchooler}
+          isUndecided={isUndecided}
+          grade={results?.grade ?? null}
+          // the city on your profile "Near me" uses: null if none, undefined until the first answer
+          nearMe={results ? results.nearMe : undefined}
+          gradeIgnored={results?.gradeIgnored === true}
         />
 
-        <ResultsSection
-          results={shownResults}
-          loadError={loadError}
-          retry={retry}
-          updating={updating}
-          // guests' list is always newest first (the table's name says how it's sorted)
-          sortBy={isGuest ? "newest" : sortBy}
-          showAll={clearFilters}
-          onSuggestion={pickSuggestion}
-          goToPage={goToPage}
-          pageLoading={pageLoading}
-          pageProblem={pageProblem}
-          pageNote={pageNote}
-          openJobId={openJobId}
-          onOpened={clearOpenJob}
-          onHide={hideCompany}
-          isGuest={isGuest}
-        />
+        {/* The high schoolers' groups (see KindGroups), or the table */}
+        {groupedView ? (
+          <KindGroups
+            queries={groupQueries}
+            tries={tries}
+            isGuest={isGuest}
+            hidden={hidden}
+            onHide={hideCompany}
+            onSeeAll={seeAll}
+            onRetry={() => setTries((count) => count + 1)}
+            fallback={resultsSection}
+          />
+        ) : (
+          resultsSection
+        )}
 
         {/* The tip is about Best fit and your profile, so it's only for students */}
         {!isGuest && <ProfileTip />}

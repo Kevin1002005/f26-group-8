@@ -345,7 +345,7 @@ function Settings() {
     // "Delete my account": after checking (it can't be undone), deletes the account and
     // everything saved with it, removes this browser's copies too, then logs out
     async function deleteAccount() {
-        if (!window.confirm('Delete your account and everything saved with it (your details, tracker, and resume)? This can\'t be undone.')) return;
+        if (!window.confirm('Delete your account and everything saved with it (your details, tracker, and resumes)? This can\'t be undone.')) return;
         const id = loggedInId();
         setMessage('Deleting your account...');
         try {
@@ -529,7 +529,7 @@ function Settings() {
                             {/* Says plainly who sees what, now that nothing on ScoutSearch is
                                 shown to anyone else (see the top of this file) */}
                             <p className="settings-text">
-                                Your details, tracker, and resume are private: only you can see them. ScoutSearch has no
+                                Your details, tracker, and resumes are private: only you can see them. ScoutSearch has no
                                 public profiles, posts, or messages.
                             </p>
 

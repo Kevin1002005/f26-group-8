@@ -1,83 +1,33 @@
-// frontend/plans.md Task B8: each student's resume from the Resume builder, saved with their account.
-//   GET /api/resumes/me   your resume, or null if you haven't saved one   -> { resume: Resume | null }
-//   PUT /api/resumes/me   save it (replaces the whole thing)               -> { resume: Resume }
+// frontend/plans.md Task B8: each student's resumes from the Resume builder, saved with their account.
+//   GET /api/resumes/me   your resumes, or null if you haven't saved any   -> { resume: { data, updated_at } | null }
+//   PUT /api/resumes/me   save them (replaces the whole thing)             -> { resume: { data, updated_at } }
 //                         (409 { error, resume } if another device saved first, see below)
 // "me" because there's only ever your own: nobody can ask for someone else's.
 // Every route needs you to be logged in (authenticateToken).
+//
+// A student can keep up to 5 resumes (one for software jobs, one for restaurant jobs...). They're
+// all saved together in the student's one row, as a "resume set": { main, slots: [...] }.
+// resume-set.ts explains the shape and does the checking. Rows from before there could be more
+// than one hold just one resume ({ contact, education, ... }); both shapes can be saved and read.
 import express from 'express';
 import { supabase } from './db.js';
 import { authenticateToken } from './middleware.js';
+import { cleanResume, cleanResumeSet, isResumeSet, TOO_BIG, withMainResume } from './resume-set.js';
 
 const router = express.Router();
 
 // every route in this file: log in first (401 if not)
 router.use(authenticateToken);
 
-// The boxes the Resume builder has (frontend/src/resume-storage.js, "blankResume"),
-// and the most letters each one can hold. Real resumes never come close: these are
-// here so nobody can store a novel (or junk) in the database.
-const CONTACT_BOXES: Record<string, number> = { name: 200, location: 200, email: 200, phone: 50, link: 300 };
-const LIST_BOXES: Record<string, Record<string, number>> = {
-  education: { school: 200, location: 200, degree: 300, dates: 100 },
-  experience: { role: 200, organization: 200, location: 200, dates: 100, bullets: 4000 },
-  projects: { name: 200, context: 200, dates: 100, bullets: 4000, link: 300 },
-  skills: { label: 100, items: 1000 },
-};
-const MOST_ENTRIES = 30;   // in each section (education, experience, ...)
-
-// true for a plain { } object (not null, and not a list)
-function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-// Copies one entry, keeping ONLY the boxes in "boxes", each as text. A number becomes
-// text ("2026"); anything else (missing, null, a list...) becomes empty, the same as the
-// Resume builder does. Gives back a message instead if a box is too long.
-function copyBoxes(entry: Record<string, unknown>, boxes: Record<string, number>): Record<string, string> | string {
-  const copy: Record<string, string> = {};
-  for (const [box, most] of Object.entries(boxes)) {
-    const value = entry[box];
-    const text = typeof value === 'string' || typeof value === 'number' ? String(value) : '';
-    if (text.length > most) return `A "${box}" box is too long (at most ${most} letters)`;
-    copy[box] = text;
-  }
-  return copy;
-}
-
-// Checks a whole resume and builds a clean copy of it: only the known sections and boxes,
-// so nothing else ever gets saved. Gives back { resume } or { problem } (a message for a 400)
-function cleanResume(data: unknown): { resume: Record<string, unknown> } | { problem: string } {
-  if (!isObject(data)) return { problem: 'Send the resume as { data: { contact, education, ... } }' };
-
-  const contact = data.contact ?? {};
-  if (!isObject(contact)) return { problem: 'contact has to be { name, location, ... }' };
-  const cleanContact = copyBoxes(contact, CONTACT_BOXES);
-  if (typeof cleanContact === 'string') return { problem: cleanContact };
-  const resume: Record<string, unknown> = { contact: cleanContact };
-
-  for (const [section, boxes] of Object.entries(LIST_BOXES)) {
-    const list = data[section] ?? [];
-    if (!Array.isArray(list)) return { problem: `${section} has to be a list` };
-    if (list.length > MOST_ENTRIES) return { problem: `${section} can have at most ${MOST_ENTRIES} entries` };
-    const cleanList = [];
-    for (const [place, entry] of list.entries()) {
-      if (!isObject(entry)) return { problem: `Every ${section} entry has to be { ... }` };
-      const cleanEntry = copyBoxes(entry, boxes);
-      if (typeof cleanEntry === 'string') return { problem: cleanEntry };
-      // numbered 1, 2, 3... in order, like the Resume builder does, so no two share an id
-      cleanList.push({ id: place + 1, ...cleanEntry });
-    }
-    resume[section] = cleanList;
-  }
-  return { resume };
-}
+// The columns every answer has
+const columns = 'student_id, data, updated_at';
 
 
-// GET /api/resumes/me: your saved resume, or null if there isn't one yet
+// GET /api/resumes/me: your saved resumes, or null if there aren't any yet
 router.get('/me', async (req, res) => {
   const { data, error } = await supabase
     .from('resumes')
-    .select('student_id, data, updated_at')
+    .select(columns)
     .eq('student_id', req.user!.id)
     .maybeSingle();
 
@@ -89,8 +39,20 @@ router.get('/me', async (req, res) => {
 });
 
 
-// PUT /api/resumes/me: save your resume.
-// body { data: { contact, education, experience, projects, skills }, base_updated_at? }
+// When saving goes wrong. 23514 means the database's own size check said no (resumes.sql: at
+// most 100,000 bytes for all of a student's resumes together). That's "too big" (413, like
+// express.json's own answer for a body over 100 KB), so the Resume builder can say what to do
+function saveFailed(res: express.Response, error: { code?: string }) {
+  if (error.code === '23514') return res.status(413).json({ error: TOO_BIG });
+  console.error('resume save failed:', error);
+  return res.status(500).json({ error: 'Database error' });
+}
+
+
+// PUT /api/resumes/me: save your resumes.
+// body { data: { main, slots: [{ id, name, resume }] }, base_updated_at? }
+// (or data: { contact, education, ... }, just one resume, from a tab opened before there could be
+// more than one. If you have a set already, it goes in as your MAIN resume and the others stay)
 //
 // base_updated_at stops two devices from quietly overwriting each other. It's the
 // updated_at of the copy this browser started from (what GET or the last PUT gave back):
@@ -102,25 +64,53 @@ router.get('/me', async (req, res) => {
 // To keep yours anyway, send it again with THAT copy's updated_at.
 router.put('/me', async (req, res) => {
   const studentId = req.user!.id;
-  const checked = cleanResume(req.body?.data);
+  const sent = req.body?.data;
+  // a set (with "slots"), or one resume on its own
+  const checked = isResumeSet(sent) ? cleanResumeSet(sent) : cleanResume(sent);
   if ('problem' in checked) {
     return res.status(400).json({ error: checked.problem });
   }
-  const base = req.body?.base_updated_at;
-  if (base !== undefined && base !== null && (typeof base !== 'string' || Number.isNaN(Date.parse(base)))) {
+  // "let": a single resume can change it below
+  let base = req.body?.base_updated_at;
+  // a time has to look like one ("2026-11-29T15:56:17.942+00:00", what GET and PUT give back).
+  // Date.parse alone isn't enough: it takes "1" as a year, and then the database says no (a 500)
+  const looksLikeATime = (text: string) => /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}/.test(text) && !Number.isNaN(Date.parse(text));
+  if (base !== undefined && base !== null && (typeof base !== 'string' || !looksLikeATime(base))) {
     return res.status(400).json({ error: 'base_updated_at has to be a time (or null)' });
   }
 
-  const newRow = { student_id: studentId, data: checked.resume, updated_at: new Date().toISOString() };
-  const columns = 'student_id, data, updated_at';
+  // What gets saved: the set, or the one resume
+  let toSave: unknown = 'set' in checked ? checked.set : checked.resume;
+
+  // Just one resume, but what's saved is a set: put it in as the main one, so the
+  // others aren't lost. That needs what's saved now, so look it up first
+  if ('resume' in checked) {
+    const { data: row, error } = await supabase.from('resumes').select(columns).eq('student_id', studentId).maybeSingle();
+    if (error) {
+      console.error('resume lookup failed:', error);
+      return res.status(500).json({ error: 'Database error' });
+    }
+    if (row && isResumeSet(row.data)) {
+      const merged = withMainResume(row.data, checked.resume);
+      // the saved set can't take it (see withMainResume): save nothing, and answer like a
+      // clash (409 with what's saved), so no resume is thrown away
+      if (merged === null) {
+        return res.status(409).json({ error: 'Your resumes were changed on another device.', resume: row });
+      }
+      toSave = merged;
+      // "save no matter what" still has to mean "...the set we just read": if another device
+      // saved in between, its other resumes would be lost. (A time or null stays as it is:
+      // it already only saves over the copy it names)
+      if (base === undefined) base = row.updated_at;
+    }
+  }
+
+  const newRow = { student_id: studentId, data: toSave, updated_at: new Date().toISOString() };
 
   // left out: save no matter what ("upsert": insert it, or update it if there's one already)
   if (base === undefined) {
     const { data, error } = await supabase.from('resumes').upsert(newRow, { onConflict: 'student_id' }).select(columns).single();
-    if (error) {
-      console.error('resume save failed:', error);
-      return res.status(500).json({ error: 'Database error' });
-    }
+    if (error) return saveFailed(res, error);
     return res.json({ resume: data });
   }
 
@@ -134,10 +124,7 @@ router.put('/me', async (req, res) => {
       .eq('updated_at', base)
       .select(columns)
       .maybeSingle();
-    if (error) {
-      console.error('resume save failed:', error);
-      return res.status(500).json({ error: 'Database error' });
-    }
+    if (error) return saveFailed(res, error);
     if (data) return res.json({ resume: data });
     // nothing matched: someone saved in between, or there's no row anymore (see below)
   }
@@ -145,10 +132,7 @@ router.put('/me', async (req, res) => {
   // base null (or the row it was based on is gone): only add one if there's none
   const { data: added, error: insertError } = await supabase.from('resumes').insert(newRow).select(columns).single();
   if (!insertError) return res.json({ resume: added });
-  if (insertError.code !== '23505') {
-    console.error('resume save failed:', insertError);
-    return res.status(500).json({ error: 'Database error' });
-  }
+  if (insertError.code !== '23505') return saveFailed(res, insertError);
 
   // 23505: there IS one already, and it isn't the one this browser started from.
   // Send it back (409 = "conflict"), so the student can choose
@@ -161,7 +145,7 @@ router.put('/me', async (req, res) => {
     console.error('resume lookup after a clash failed:', findError);
     return res.status(500).json({ error: 'Database error' });
   }
-  res.status(409).json({ error: 'Your resume was changed on another device.', resume: current });
+  res.status(409).json({ error: 'Your resumes were changed on another device.', resume: current });
 });
 
 export default router;

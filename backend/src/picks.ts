@@ -9,8 +9,7 @@
 //                       alone: security review). With no major, ones that name 2 of their skills
 //   a high schooler     jobs for high schoolers (or for both), of ANY kind: they're exploring, so a
 //                       major they're thinking about only helps a job's score. Never a job for ages
-//                       18 and up (unless they've confirmed they're 18 or older, like every account
-//                       since ScoutSearch became 18+), or one whose post says it's for other grades
+//                       18 and up, or one whose post says it's for other grades
 //   everyone            never a job that asks for years of experience (we treat every student as
 //                       having none yet), one already on their tracker, a company they've hidden,
 //                       or one an AI web search found (anyone can add those: security review).
@@ -65,9 +64,9 @@ export function pickForYou(open: OpenJobs, student: Student, options: { round: n
     if (options.hide.includes(job.organization.toLowerCase())) return;
     const facts = factsOf(job);
     if (highSchool) {
-      // a post for 18 and up: only for someone who confirmed they're 18 or older (every account
-      // since ScoutSearch became 18+, see Student.adult in fit.ts). Older than 18: never picked
-      if (facts.age !== null && facts.age >= 18 && !(facts.age === 18 && student.adult)) return;
+      // a post for 18 and up: a high schooler may be younger, so it's never picked for them
+      // (they can still find it on Opportunities, where "Can I apply?" says to check)
+      if (facts.age !== null && facts.age >= 18) return;
       if (student.grade !== null && facts.grades && !facts.grades.includes(student.grade)) return;
     }
     const has = hasFor(i);

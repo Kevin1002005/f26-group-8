@@ -48,7 +48,6 @@ const sections = [
         <h3>What you give us</h3>
         <ul>
           <li><strong>Your account:</strong> your email address and password. Supabase, our login service, stores your password only as a scrambled "hash" that can't be turned back into the password. If you use "Continue with Google", Google also gives us your name and profile picture.</li>
-          <li><strong>Your age check:</strong> ScoutSearch is for people {legal.minimumAge} and older, so we ask for your date of birth when you sign up (or the first time you log in). It's only checked, right in your browser: we don't keep your birthday. We keep only that you confirmed you're {legal.minimumAge} or older, and when.</li>
           <li><strong>Your profile:</strong> what you fill in on the welcome guide or on My info: your name, whether you're in high school or college, school, graduation year, major, city, what kind of position you're looking for, and your skills.</li>
           <li><strong>Your Application tracker:</strong> the jobs you save, which column each one is in, your notes and details on them (a link, a short status, the date you applied), and any jobs you add from other websites.</li>
           <li><strong>Your resumes:</strong> whatever you type into the Resume builder (you can keep up to 5, each with a name only you see), like your name, contact details, education, experience, projects, and skills. Please don't put very sensitive information (like a Social Security number) in it: a resume never needs it.</li>
@@ -215,13 +214,11 @@ const sections = [
     body: (
       <>
         <p>
-          ScoutSearch is for people {legal.minimumAge} and older, like high school seniors who have turned{" "}
-          {legal.minimumAge} and college students. It isn't meant for anyone younger, and we don't knowingly
-          collect their information. Everyone confirms their age with their date of birth, and someone younger
-          can delete their account right away. If you think someone under {legal.minimumAge} has an account,
-          contact us (<ContactEmail />) and we'll delete it.
+          ScoutSearch is for students {legal.minimumAge} and older. It isn't meant for children under{" "}
+          {legal.minimumAge}, and we don't knowingly collect their information. If you think a child under{" "}
+          {legal.minimumAge} has made an account, contact us (<ContactEmail />) and we'll delete it.
         </p>
-        <Review>state laws with extra rules for young people's information, and accounts made before the age check (2026-11-28).</Review>
+        <Review>COPPA (children under 13), and state laws with extra rules for teenagers' information, since many users are in high school.</Review>
       </>
     ),
   },

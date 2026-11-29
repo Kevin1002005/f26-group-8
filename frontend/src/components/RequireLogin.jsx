@@ -2,9 +2,6 @@
 // (My applications, Resume, My info, Settings, ...). App.jsx puts those pages inside it.
 // - Logged in: it shows the page you asked for.
 // - Not logged in: it sends you to the Log in page instead.
-// - Logged in, but you haven't confirmed you're 18 or older yet (an account from
-//   before ScoutSearch was 18+, or a Google sign-up): it sends you to the one-time
-//   "Confirm your age" page (/confirm-age) before anything else (age.js says why).
 // - Logged in, but you haven't finished (or skipped) the welcome guide yet:
 //   it sends you to the guide (/welcome) first, so a new account sets up its
 //   profile before using the site.
@@ -26,8 +23,6 @@ import { Navigate, Outlet, useLocation } from 'react-router';
 import { useLoggedInId } from '../login-status.js';
 // useMyProfile says if you still need the welcome guide (data/profile.js)
 import { useMyProfile } from '../data/profile.js';
-// useCurrentUser says if you've confirmed you're 18 or older (use-current-user.js)
-import { useCurrentUser } from '../use-current-user.js';
 
 // props.allowGuests: true for a page anyone may see without an account (only
 // Opportunities, so counselors can share a link to it). Logged out, that page
@@ -36,7 +31,6 @@ import { useCurrentUser } from '../use-current-user.js';
 function RequireLogin(props) {
     const loggedInId = useLoggedInId();
     const profile = useMyProfile();
-    const me = useCurrentUser();
     const location = useLocation();
 
     // A guest on a page that allows guests: show it (it knows you're a guest
@@ -51,21 +45,9 @@ function RequireLogin(props) {
         return <Navigate to="/login" replace />;
     }
 
-    // 18 or older first (age.js). Until Supabase has said who's logged in (usually a split
-    // second; this browser remembers accounts that confirmed already, so they don't wait),
-    // show a "Loading" line rather than a page they might not be allowed to see. It's hidden
-    // on screen, but role="status" tells screen readers the page is on its way (WCAG), like
-    // the one in App.jsx
-    if (me.adultConfirmed === null) {
-        return <p role="status" className="sr-only">Loading page...</p>;
-    }
-    if (me.adultConfirmed === false) {
-        return location.pathname === '/confirm-age' ? <Outlet /> : <Navigate to="/confirm-age" replace />;
-    }
-
     // needsGuide is only true once the server has said so. While it's still
     // answering (or can't be reached), the page shows as normal
-    if (profile.needsGuide && location.pathname !== '/welcome' && location.pathname !== '/confirm-age') {
+    if (profile.needsGuide && location.pathname !== '/welcome') {
         return <Navigate to="/welcome" replace />;
     }
 

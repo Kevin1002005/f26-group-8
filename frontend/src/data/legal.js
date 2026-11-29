@@ -14,10 +14,11 @@ export const legal = {
   // (2026-11-17: "Search the web" on Opportunities sends the search words to Google's Gemini)
   // (2026-11-22: the Feed, Network, Messages, and public profiles were taken out, and the
   // Feed's posts, comments, likes, and follows deleted)
-  // (2026-11-28: ScoutSearch is for people 18 and older, and asks for a date of birth to check)
-  policyVersion: "2026-11-28",
+  // (2026-11-29: back to everyone 13 and older, with no age check: the 18+ check from
+  // 2026-11-28 was taken out. And "resumes": you can keep up to 5)
+  policyVersion: "2026-11-29",
   // The day the policies take effect, like "November 20, 2026"
-  effectiveDate: "November 28, 2026",
+  effectiveDate: "November 29, 2026",
   // Who runs ScoutSearch and is responsible for the data: a person, a student team, or an
   // organization (for example, whether it's Oasis @ Northeastern or the team members)
   operator: "the ScoutSearch team, a student team formed in Oasis at Northeastern University",
@@ -27,10 +28,8 @@ export const legal = {
   governingLaw: "the Commonwealth of Massachusetts",
   // How soon privacy requests get an answer, like "30 days" (some laws set a deadline)
   requestResponseTime: "30 days",
-  // The youngest age allowed to make an account. 18 since 2026-11-28: Google's Gemini AI, which
-  // the site uses, may only be used by sites for adults (frontend/src/age.js checks it; keep the
-  // two the same)
-  minimumAge: 18,
+  // The youngest age allowed to make an account (COPPA covers children under 13)
+  minimumAge: 13,
 };
 
 // The outside services that handle people's data, and what each one gets.
@@ -77,9 +76,7 @@ export const services = [
 // these are kept in the browser's storage, which only this site can read, and which is never
 // sent anywhere by itself. Each is needed for something you asked the site to do.
 // For the team, the real items behind each row (checked 2026-11-16):
-//   login            Supabase's session and its one-time login code; scoutsearch-logged-in;
-//                    scoutsearch-adult:<id> (that account confirmed it's 18 or older, age.js)
-//   age check        scoutsearch-age-refused (sessionStorage: a date of birth said under 18, age.js)
+//   login            Supabase's session and its one-time login code; scoutsearch-logged-in
 //   profile, tracker, resumes  scoutsearch-profile:<id>, scoutsearch-applications(-outbox, -server-ids):<id>,
 //                    scoutsearch-resumes(-unsent, -base):<id> (before 2026-11-29: scoutsearch-resume, moved over once)
 //   settings         scoutsearch-settings, scoutsearch-theme
@@ -92,14 +89,8 @@ export const browserStorage = [
   {
     name: "Your login",
     category: "Strictly necessary",
-    purpose: "Keeps you logged in, and remembers which account that is and that it confirmed it's 18 or older (so pages open without waiting). Supabase, our login service, manages most of it.",
+    purpose: "Keeps you logged in, and remembers which account that is. Supabase, our login service, manages it.",
     lasts: "Until you log out.",
-  },
-  {
-    name: "An age check that said under 18",
-    category: "Strictly necessary",
-    purpose: "Only if a date of birth under 18 is entered: remembers that this tab was told ScoutSearch is for people 18 and older, so it doesn't just ask again. Never the date itself.",
-    lasts: "Until you close the tab.",
   },
   {
     name: "A one-time login code",

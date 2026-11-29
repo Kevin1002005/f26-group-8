@@ -56,16 +56,6 @@ test('a high schooler is never picked a job for 18 and up, for other grades, or 
   assert.deepEqual(titles(picked), ['Good Program']);
 });
 
-test('a high schooler who confirmed they\'re 18 or older can be picked a job for 18 and up (not 21 and up)', () => {
-  // (2026-11-28) ScoutSearch is 18+: every account has confirmed it (Student.adult in fit.ts)
-  const senior = studentFrom({ level: 'high-school', classYear: '12th grade' }, null, true);
-  const list = [
-    job('Adults Only Program', { level: 'high-school', description: 'Applicants must be 18 years of age or older.' }),
-    job('Twenty One Program', { level: 'high-school', description: 'You must be at least 21 years old.' }),
-  ];
-  assert.deepEqual(titles(pickForYou(indexJobs(list), senior, options())), ['Adults Only Program']);
-});
-
 test('3 from different companies at a time; "Show different ones" gives the next 3, then starts over', () => {
   const list = Array.from({ length: 7 }, (_, i) => job(`Program ${i + 1}`, { level: 'high-school', type: ['program', 'internship', 'research'][i % 3] }));
   // two more from the same company as Program 1

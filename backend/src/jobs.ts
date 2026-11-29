@@ -365,7 +365,7 @@ router.get('/for-me', authenticateToken, async (req, res) => {
     return res.status(500).json({ error: 'Database error' });
   }
   if (all === null) return res.status(500).json({ error: 'Database error' });
-  const student = studentFrom(profile.data?.data, mainResumeOf(resume.data?.data), req.user!.adult === true);
+  const student = studentFrom(profile.data?.data, mainResumeOf(resume.data?.data));
   // "For your major" needs words to look for. A typed-in major with none we can use (like
   // "General Studies", or a short form that isn't in MAJOR_SHORT_FORMS in fit.ts) used to get a
   // 400 here, and Opportunities then showed no jobs at all. Now the major filter is skipped
@@ -433,7 +433,7 @@ router.get('/picked', authenticateToken, async (req, res) => {
     return res.status(500).json({ error: 'Database error' });
   }
   if (all === null) return res.status(500).json({ error: 'Database error' });
-  const student = studentFrom(profile.data?.data, mainResumeOf(resume.data?.data), req.user!.adult === true);
+  const student = studentFrom(profile.data?.data, mainResumeOf(resume.data?.data));
   const tracked = new Set((tracker.data ?? []).map((row) => row.job_id).filter((id): id is string => typeof id === 'string'));
   const picked = pickForYou(all, student, { round: Number(roundText), hide, tracked });
   res.json({ ...picked, level: student.level });

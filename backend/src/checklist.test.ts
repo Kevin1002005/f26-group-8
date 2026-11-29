@@ -246,14 +246,6 @@ test('for a high schooler: the youngest age a post takes; for anyone: what a pro
   const age = checklistFor(adult.job, highSchool(), adult.has).find((i) => i.kind === 'age');
   assert.deepEqual([age?.text, age?.status], ['For ages 18 and up', 'check']);
   assert.ok(!checklistFor(adult.job, college(), adult.has).some((i) => i.kind === 'age'));
-  // (2026-11-28) someone who confirmed they're 18 or older (every account since the site became
-  // 18+) has this; a post for 21 and up is still "Check yourself"
-  const confirmed = studentFrom({ level: 'high-school' }, null, true);
-  const adultAge = checklistFor(adult.job, confirmed, adult.has).find((i) => i.kind === 'age');
-  assert.deepEqual([adultAge?.text, adultAge?.status, adultAge?.note], ['For ages 18 and up', 'have', 'You confirmed you\'re 18 or older']);
-  const older = job({ level: 'both', post: 'You must be at least 21 years old.' });
-  const olderAge = checklistFor(older.job, confirmed, older.has).find((i) => i.kind === 'age');
-  assert.deepEqual([olderAge?.text, olderAge?.status, olderAge?.note], ['For ages 21 and up', 'check', 'Check that you\'ll be old enough when it starts']);
   const costly = job({ level: 'high-school', post: 'Summer program', pay_text: 'Costs $5,793 · need-based financial aid' });
   const cost = checklistFor(costly.job, highSchool(), costly.has).find((i) => i.kind === 'cost');
   assert.deepEqual([cost?.text, cost?.status, cost?.note], ['Costs $5,793 to attend', 'check', 'It offers financial aid: check its page for how to ask']);

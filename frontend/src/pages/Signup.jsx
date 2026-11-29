@@ -31,9 +31,6 @@ import ThemeToggle from '../components/ThemeToggle.jsx';
 import TextType from '../components/reactbits/TextType.jsx';
 // markLoggedIn remembers that you're logged in (login-status.js)
 import { markLoggedIn } from '../login-status.js';
-// Checking the date of birth (18 or older), the mark saved with a new account, and this tab
-// remembering an "under 18" (age.js)
-import { adultMark, ageOn, ageRefusedHere, rememberAgeRefused, youngestAge } from '../age.js';
 // supabase is our one shared connection to Supabase (supabase.js).
 // Step 2 and the Google button use it to make your account
 import { supabase } from '../supabase.js';
@@ -69,11 +66,6 @@ function Signup() {
     // page swaps to step 2 (and so they're still there if someone goes Back)
     const [name, setName] = useState('');
     const [email, setEmail] = useState('');
-    // The date of birth ("YYYY-MM-DD"). Only checked (18 or older, see age.js), never sent or saved
-    const [birthday, setBirthday] = useState('');
-    // true once a date of birth said under 18: the page says ScoutSearch is for people 18 and
-    // older instead of the form. It starts true if this tab was already told (age.js)
-    const [tooYoung, setTooYoung] = useState(ageRefusedHere);
 
     // "message" is the text shown above the Sign up button on step 2. It
     // starts empty (''). Calling setMessage('...') changes it, and React
@@ -110,7 +102,7 @@ function Signup() {
             stepJustChanged.current = false;
             headingRef.current.focus();
         }
-    }, [step, tooYoung]);
+    }, [step]);
 
     // Runs when the Google button is clicked.
     // With Google there's no separate "sign up": the first time someone logs
@@ -149,15 +141,10 @@ function Signup() {
         // event.target is the form. form.name is the input with name="name"
         const form = event.target;
 
-        // Check each box and show the red messages (or clear old ones).
-        // The date of birth has to be a real date (ageOn in age.js)
-        const age = ageOn(birthday);
+        // Check each box and show the red messages (or clear old ones)
         const newErrors = {
             name: findProblem(form.name, 'Enter your name.'),
             email: findProblem(form.email, 'Enter your email.'),
-            birthday: birthday === '' ? 'Enter your date of birth.'
-                : age === null ? 'Enter a real date of birth.'
-                : '',
         };
         setErrors(newErrors);
         // If a box has a problem, stop here and put the cursor in the first
@@ -168,20 +155,6 @@ function Signup() {
         }
         if (newErrors.email) {
             form.email.focus();
-            return;
-        }
-        if (newErrors.birthday) {
-            form.birthday.focus();
-            return;
-        }
-
-        // ScoutSearch is for people 18 and older (age.js says why). Under 18 stops here, before
-        // any account is made: the form is replaced by a page that says so, and this tab
-        // remembers it (never the date), so changing the year isn't one click away
-        if (age < youngestAge) {
-            rememberAgeRefused();
-            stepJustChanged.current = true;
-            setTooYoung(true);
             return;
         }
 
@@ -252,8 +225,7 @@ function Signup() {
         // so our own database never sees it.
         // - options.data is saved with the account. full_name is the same
         //   name Google uses, so the top bar shows your name either way
-        //   (see use-current-user.js). adultMark() adds that you confirmed
-        //   you're 18 or older on step 1 (never the birthday itself, age.js)
+        //   (see use-current-user.js)
         // - emailRedirectTo is where the "confirm your email" link sends you:
         //   the Log in page, which finishes logging you in. "?next=welcome"
         //   tells it you're new, so it opens the welcome guide right away
@@ -264,7 +236,7 @@ function Signup() {
                 email: email,
                 password: form.password.value,
                 options: {
-                    data: { full_name: name.trim(), ...adultMark() },
+                    data: { full_name: name.trim() },
                     emailRedirectTo: window.location.origin + '/login?next=welcome',
                 },
             }));
@@ -371,19 +343,6 @@ function Signup() {
                     {/* key={step} tells React "this is a different piece of the page when
                         the step changes", so everything inside is built fresh and plays
                         its fade-up animation again, just like when the page first opens */}
-                    {tooYoung ? (
-                        // Under 18 (handleContinue): no form, just what it means. The keyboard
-                        // focus moves to the heading, so screen readers read it (WCAG)
-                        <div key="too-young">
-                            <h1 className="signup-title" ref={headingRef} tabIndex={-1}>
-                                ScoutSearch is for people {youngestAge} and older
-                            </h1>
-                            <p className="signup-intro">
-                                Sorry: you have to be {youngestAge} or older to make an account. Nothing you typed was saved or sent.
-                            </p>
-                            <Link to="/about" className="about-button signup-submit signup-submit-link">Back to the home page</Link>
-                        </div>
-                    ) : (
                     <div key={step}>
                         {/* "Step 1 of 2" or "Step 2 of 2". It's part of the heading's
                             neighbor, so screen readers read it right before the title.
@@ -459,29 +418,6 @@ function Signup() {
                                         aria-describedby="email-error"
                                     />
                                     <p id="email-error" className="signup-field-error">{errors.email}</p>
-
-                                    {/* The date of birth: ScoutSearch is for people 18 and older (age.js).
-                                        The label says it's only checked, so nobody wonders why we ask.
-                                        type="date" gives a date picker (typing works too), and max stops
-                                        days in the future. The rest works like the boxes above */}
-                                    <label htmlFor="birthday" className="signup-label">Date of birth (we only check that you're {youngestAge} or older)</label>
-                                    <input
-                                        id="birthday"
-                                        name="birthday"
-                                        type="date"
-                                        autoComplete="bday"
-                                        required
-                                        max={new Date().toLocaleDateString('en-CA')}
-                                        className="signup-input"
-                                        value={birthday}
-                                        onChange={(event) => {
-                                            setBirthday(event.target.value);
-                                            setErrors({ ...errors, birthday: '' });
-                                        }}
-                                        aria-invalid={Boolean(errors.birthday)}
-                                        aria-describedby="birthday-error"
-                                    />
-                                    <p id="birthday-error" className="signup-field-error">{errors.birthday}</p>
 
                                     {/* type="submit" means clicking this button sends the form.
                                         "about-button" is the sky-blue button from the About page */}
@@ -608,15 +544,14 @@ function Signup() {
                             </>
                         )}
                     </div>
-                    )}
                 </div>
 
                 {/* What signing up means, before anyone does it: the rules, the youngest
-                    age allowed (18: age.js says why), and how we handle their
-                    information. Under the box, so it shows on both steps */}
+                    age allowed (COPPA: no accounts for children under 13), and how we
+                    handle their information. Under the box, so it shows on both steps */}
                 <p className="signup-legal">
                     By signing up, you agree to the <Link to="/terms-of-service">Terms of Service</Link> and
-                    confirm you're {youngestAge} or older. See how we handle your information in the{' '}
+                    confirm you're 13 or older. See how we handle your information in the{' '}
                     <Link to="/privacy-policy">Privacy Policy</Link>.
                 </p>
 

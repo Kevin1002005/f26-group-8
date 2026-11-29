@@ -28,12 +28,8 @@ const sections = [
     title: "Who can use ScoutSearch",
     body: (
       <>
-        <p>
-          You must be at least {legal.minimumAge} years old to make an account or use it. When you sign up
-          (or the first time you log in, if your account is older), we ask for your date of birth to check
-          this. By using ScoutSearch, you confirm that you are {legal.minimumAge} or older.
-        </p>
-        <Review>that an {legal.minimumAge}+ age check fits the AI services ScoutSearch uses (Google's Gemini terms require it), and what to do about accounts made before the check.</Review>
+        <p>You must be at least {legal.minimumAge} years old to make an account.</p>
+        <Review>whether users under 18 need a parent's or guardian's permission, and how to ask for it.</Review>
       </>
     ),
   },

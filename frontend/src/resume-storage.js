@@ -205,6 +205,20 @@ function asResume(saved) {
 export const mostResumes = 5;
 export const mostNameLetters = 40;
 
+// The most letters each box can hold, and the most entries in each section
+// (schools, jobs, skills lines...). The backend refuses to save anything
+// longer (backend/src/resume-set.ts, the same numbers), so the form's boxes
+// stop there instead of letting you type something that can't be saved.
+// Real resumes never come close
+export const mostLetters = {
+    contact: { name: 200, location: 200, email: 200, phone: 50, link: 300 },
+    education: { school: 200, location: 200, degree: 300, dates: 100 },
+    experience: { role: 200, organization: 200, location: 200, dates: 100, bullets: 4000 },
+    projects: { name: 200, context: 200, dates: 100, bullets: 4000, link: 300 },
+    skills: { label: 100, items: 1000 },
+};
+export const mostEntries = 30;
+
 // A set with just this one resume in it: your main one, called "My resume"
 export function setOf(resume) {
     return { main: 1, slots: [{ id: 1, name: 'My resume', resume: resume }] };

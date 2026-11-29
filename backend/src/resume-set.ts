@@ -16,7 +16,8 @@
 
 // The boxes the Resume builder has (frontend/src/resume-storage.js, "blankResume"),
 // and the most letters each one can hold. Real resumes never come close: these are
-// here so nobody can store a novel (or junk) in the database.
+// here so nobody can store a novel (or junk) in the database. The builder's boxes stop at the
+// same numbers ("mostLetters" and "mostEntries" in resume-storage.js), so change both together.
 const CONTACT_BOXES: Record<string, number> = { name: 200, location: 200, email: 200, phone: 50, link: 300 };
 const LIST_BOXES: Record<string, Record<string, number>> = {
   education: { school: 200, location: 200, degree: 300, dates: 100 },

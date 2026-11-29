@@ -28,8 +28,12 @@ const sections = [
     title: "Who can use ScoutSearch",
     body: (
       <>
-        <p>You must be at least {legal.minimumAge} years old to make an account.</p>
-        <Review>whether users under 18 need a parent's or guardian's permission, and how to ask for it.</Review>
+        <p>
+          You must be at least {legal.minimumAge} years old to make an account or use it. When you sign up
+          (or the first time you log in, if your account is older), we ask for your date of birth to check
+          this. By using ScoutSearch, you confirm that you are {legal.minimumAge} or older.
+        </p>
+        <Review>that an {legal.minimumAge}+ age check fits the AI services ScoutSearch uses (Google's Gemini terms require it), and what to do about accounts made before the check.</Review>
       </>
     ),
   },
@@ -79,7 +83,7 @@ const sections = [
     title: "Your content",
     body: (
       <p>
-        Your profile, resume, notes, and tracker are yours. You let us store them and show them to you so the
+        Your profile, resumes, notes, and tracker are yours. You let us store them and show them to you so the
         site can work, and nothing more: no other ScoutSearch user sees them. You're responsible for what you put in them. You
         can download or delete all of it any time on the <Link to="/settings#privacy">Settings page</Link>.
       </p>

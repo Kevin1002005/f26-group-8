@@ -11,6 +11,10 @@ import { supabase } from './db.js';
 import { authenticateToken } from './middleware.js';
 // what a post says about grades and cost, for high schoolers' filters (high-school.ts)
 import { factsOf } from './high-school.js';
+// "Picked for you" (picks.ts)
+import { pickForYou } from './picks.js';
+// mainResumeOf: Best fit reads the student's MAIN resume (they can keep up to 5, resume-set.ts)
+import { mainResumeOf } from './resume-set.js';
 import { asksForExperience, checklistFor, fitFor, fitsMajor, mentions, studentFrom, RELATED_MAJORS, type Student } from './fit.js';
 import { refreshSources, runImport } from './import-runner.js';
 import { closestMiles, findPlace, nameKey, placesIn, statesIn, STATES, type Place, type Where } from './places.js';
@@ -361,7 +365,7 @@ router.get('/for-me', authenticateToken, async (req, res) => {
     return res.status(500).json({ error: 'Database error' });
   }
   if (all === null) return res.status(500).json({ error: 'Database error' });
-  const student = studentFrom(profile.data?.data, resume.data?.data);
+  const student = studentFrom(profile.data?.data, mainResumeOf(resume.data?.data), req.user!.adult === true);
   // "For your major" needs words to look for. A typed-in major with none we can use (like
   // "General Studies", or a short form that isn't in MAJOR_SHORT_FORMS in fit.ts) used to get a
   // 400 here, and Opportunities then showed no jobs at all. Now the major filter is skipped
@@ -399,6 +403,40 @@ router.get('/for-me', authenticateToken, async (req, res) => {
     near: near?.kind === 'city' ? { city: `${near.place.city}, ${near.place.state}`, within }
       : near?.kind === 'state' ? { state: STATES[near.state] } : null,
   });
+});
+
+
+// ---------- GET /api/jobs/picked ----------
+// "Picked for you" on Opportunities: 3 jobs that fit you best (picks.ts explains how they're chosen)
+// &round=   0 (the default), 1, 2...: "Show different ones" asks for the next 3. After the last
+//           set it starts over
+// &hide=    a company you've hidden (repeat it for more), like /for-me
+// -> { jobs: [3 jobs, each with fit and checklist like /for-me's], round, rounds (how many sets of
+//      3 there are), level ('high-school' or 'college'), ignored: why there are none ('level':
+//      high school or college isn't picked yet; 'profile': no major and fewer than 2 skills) or null }
+router.get('/picked', authenticateToken, async (req, res) => {
+  const roundText = req.query.round ?? '0';
+  if (typeof roundText !== 'string' || !/^\d{1,3}$/.test(roundText)) return res.status(400).json({ error: 'Unknown round' });
+  const hide = readCompanies(req.query.hide);
+  if (hide === null) return res.status(400).json({ error: 'Unknown filter value' });
+
+  // the student, the jobs on their tracker (never picked again), and the jobs, all at once
+  const me = req.user!.id;
+  const [profile, resume, tracker, all] = await Promise.all([
+    supabase.from('student_profiles').select('data').eq('student_id', me).maybeSingle(),
+    supabase.from('resumes').select('data').eq('student_id', me).maybeSingle(),
+    supabase.from('applications').select('job_id').eq('student_id', me),
+    openJobs(),
+  ]);
+  if (profile.error || resume.error || tracker.error) {
+    console.error('student lookup for picks failed:', profile.error ?? resume.error ?? tracker.error);
+    return res.status(500).json({ error: 'Database error' });
+  }
+  if (all === null) return res.status(500).json({ error: 'Database error' });
+  const student = studentFrom(profile.data?.data, mainResumeOf(resume.data?.data), req.user!.adult === true);
+  const tracked = new Set((tracker.data ?? []).map((row) => row.job_id).filter((id): id is string => typeof id === 'string'));
+  const picked = pickForYou(all, student, { round: Number(roundText), hide, tracked });
+  res.json({ ...picked, level: student.level });
 });
 
 // The filters pickJobs uses: the ones read from the address above, plus where &location= is

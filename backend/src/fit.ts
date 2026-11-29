@@ -177,10 +177,14 @@ export type Student = {
                            // a state on Opportunities picks the one near them (places.ts)
   grade: number | null;    // a high schooler's grade (6 to 12) from their class year (gradeOf in
                            // high-school.ts), or null: not known, or a college student
+  adult: boolean;          // true if they've confirmed they're 18 or older (their login says so:
+                           // req.user.adult, middleware.ts). ScoutSearch is 18+ since 2026-11-28,
+                           // so a post for "18 and older" is fine for them
 };
 
-// Builds a Student from their profile's data and their resume's data (either can be missing)
-export function studentFrom(profileData: unknown, resumeData: unknown): Student {
+// Builds a Student from their profile's data and their resume's data (either can be missing).
+// adult: whether their login says they've confirmed they're 18 or older (req.user.adult)
+export function studentFrom(profileData: unknown, resumeData: unknown, adult = false): Student {
   const profile = isObject(profileData) ? profileData : {};
   const resume = isObject(resumeData) ? resumeData : {};
   const lookingFor = isObject(profile.lookingFor) ? profile.lookingFor : {};
@@ -238,6 +242,7 @@ export function studentFrom(profileData: unknown, resumeData: unknown): Student 
     experience: [...new Set(experience)].slice(0, MOST_EXPERIENCE_WORDS),
     home: text(profile.city).slice(0, 100),
     grade: level === 'high-school' ? gradeOf(text(profile.classYear)) : null,
+    adult,
   };
 }
 
@@ -519,6 +524,22 @@ const DEGREE_NAMES: Record<string, string[]> = {
   'Environmental Science': ['environmental science', 'environmental studies'],
   'Education': ['education'],
 };
+// The names a student's major goes by on a degree line (DEGREE_NAMES, or a typed-in one's own name)
+function degreeNamesOf(student: Student): string[] {
+  if (student.major === '') return [];
+  if (Object.hasOwn(DEGREE_NAMES, student.major)) return DEGREE_NAMES[student.major]!;
+  return student.major.length >= 3 ? [student.major.toLowerCase()] : [];
+}
+// True if one of the post's lines about what you study names the student's major ("Pursuing a
+// degree in Computer Science"). "Picked for you" (picks.ts) counts a job as in your major when its
+// title says so (fitsMajor's word) or a line like this does, never from the AI's reading alone
+export function degreeLineNamesMajor(job: CheckJob, student: Student): boolean {
+  const names = degreeNamesOf(student);
+  if (names.length === 0) return false;
+  const lines = [...(job.requirements ?? []), ...(job.description ?? '').split('\n')].filter((l): l is string => typeof l === 'string');
+  return lines.some((line) => DEGREE_LINE.test(line) && names.some((name) => mentions(line.toLowerCase(), name)));
+}
+
 // Words that make a line a choice ("one of Python, Java, or C++", "a language such as Python or R"):
 // then having one of its skills may be all it asks for
 const CHOICE_WORDS = /\b(or|one of|any of|either|such as|e\.g\.|for example)\b/i;
@@ -607,8 +628,12 @@ export function checklistFor(job: CheckJob, student: Student, has: (w: string) =
     items.push({ kind: 'grade', text: `For ${gradesInWords(facts.grades)}`, ...gradeCheck(student, facts.grades) });
   }
   if (highSchooler && facts.age !== null) {
-    items.push({ kind: 'age', text: `For ages ${facts.age} and up`, status: 'check',
-      note: facts.age >= 18 ? 'You may be under 18 now, so check the post before you apply' : 'Check that you\'ll be old enough when it starts' });
+    // someone who confirmed they're 18 or older (every account since ScoutSearch became 18+) is
+    // old enough for a post that takes 18 and up, or younger
+    items.push(student.adult && facts.age <= 18
+      ? { kind: 'age', text: `For ages ${facts.age} and up`, status: 'have', note: 'You confirmed you\'re 18 or older' }
+      : { kind: 'age', text: `For ages ${facts.age} and up`, status: 'check',
+        note: facts.age >= 18 && !student.adult ? 'You may be under 18 now, so check the post before you apply' : 'Check that you\'ll be old enough when it starts' });
   }
   if (facts.cost !== null) {
     const aid = typeof job.pay_text === 'string' && /\baid\b|scholarship/i.test(job.pay_text);
@@ -652,9 +677,7 @@ export function checklistFor(job: CheckJob, student: Student, has: (w: string) =
   }
 
   // what you study: the names the student's major goes by on a degree line (DEGREE_NAMES)
-  const degreeNames = student.major === '' ? []
-    : Object.hasOwn(DEGREE_NAMES, student.major) ? DEGREE_NAMES[student.major]!
-    : student.major.length >= 3 ? [student.major.toLowerCase()] : [];
+  const degreeNames = degreeNamesOf(student);
 
   // 2. each line of "What they're looking for"
   const covered = new Set<string>();   // skills a line named (lower case), so they aren't listed twice

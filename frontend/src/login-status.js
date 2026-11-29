@@ -131,8 +131,13 @@ export function forgetAccountCopies(id, { keepUnsent = false } = {}) {
     try {
         const keep = new Set();
         if (keepUnsent) {
-            if (localStorage.getItem('scoutsearch-resume-unsent:' + id) === 'yes') {
-                for (const name of ['scoutsearch-resume', 'scoutsearch-resume-unsent', 'scoutsearch-resume-base']) keep.add(name + ':' + id);
+            // the resumes: "scoutsearch-resumes" (all of them, since 2026-11-29),
+            // and "scoutsearch-resume" (just one, saved before that), each with
+            // its "-unsent" and "-base" (resume-storage.js)
+            for (const start of ['scoutsearch-resumes', 'scoutsearch-resume']) {
+                if (localStorage.getItem(start + '-unsent:' + id) === 'yes') {
+                    for (const name of [start, start + '-unsent', start + '-base']) keep.add(name + ':' + id);
+                }
             }
             const outbox = JSON.parse(localStorage.getItem('scoutsearch-applications-outbox:' + id) ?? '[]');
             if (Array.isArray(outbox) && outbox.length > 0) {

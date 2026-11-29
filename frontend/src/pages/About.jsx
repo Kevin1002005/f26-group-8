@@ -97,7 +97,8 @@ const exampleSearches = [
     {
         id: "research",
         label: "Research",
-        student: "a high school junior who likes Biology",
+        // a senior (not a junior): ScoutSearch is for people 18 and older since 2026-11-28 (age.js)
+        student: "a high school senior who likes Biology",
         listings: [
             {
                 id: 5,
@@ -166,8 +167,10 @@ const questions = [
         answer: "Yes. ScoutSearch is free to join and use.",
     },
     {
+        // Since 2026-11-28 the site is for people 18 and older (see frontend/src/age.js):
+        // Google's Gemini AI, which the site uses, may only be used by sites for adults
         question: "Can I sign up if I'm under 18?",
-        answer: "Yes. High school students can sign up, including students under 18.",
+        answer: "No. ScoutSearch is for people 18 and older, like high school seniors who have turned 18 and college students. When you sign up, we ask for your date of birth to check. We don't keep it.",
     },
     {
         // For the adults helping high schoolers. "Employers can't see student profiles" is true

@@ -10,7 +10,8 @@
 //   - "Start from scratch" empties the resume you're editing.
 //   - You can keep up to 5 resumes (one for software jobs, one for
 //     restaurant jobs...). The menu at the top picks which one you're
-//     editing; "Copy this resume" and "New blank resume" make another. Your
+//     editing; "Copy this resume" and "New blank resume" make another.
+//     "Your resumes" lists them all, each with a Delete button. Your
 //     MAIN one is the one that matches My info, and the one Best fit reads.
 //   - Everything saves to your account as you type, so it's there on any
 //     device. It's kept in this browser too, for when the server can't be
@@ -37,12 +38,15 @@ import NavBar from '../components/NavBar.jsx';
 //                        saved different ones first
 //   mainSlotOf, nameOf, setOf, mostResumes, mostNameLetters   for keeping more
 //                        than one resume (see "More than one resume" there)
+//   mostLetters, mostEntries   how long each box, and each section, can get
 import {
     blankResume,
     exampleResume,
     keepThisResume,
     loadResumes,
     mainSlotOf,
+    mostEntries,
+    mostLetters,
     mostNameLetters,
     mostResumes,
     nameOf,
@@ -191,7 +195,10 @@ function TrashIcon() {
 
 // One box you type in, with its label above it.
 // props.id connects the label to the box (WCAG). props.bullets makes it a
-// bigger box for bullet points, with a hint under it
+// bigger box for bullet points, with a hint under it.
+// props.maxLength: the browser stops at that many letters (mostLetters in
+// resume-storage.js), since the backend won't save more. The short boxes'
+// limits are far more than anyone types, so only the bullet box's hint says it
 function Field(props) {
     const className = props.wide || props.bullets ? 'resume-field resume-field-wide' : 'resume-field';
     return (
@@ -199,15 +206,19 @@ function Field(props) {
             <label htmlFor={props.id} className="resume-label">{props.label}</label>
             {props.bullets ? (
                 <>
-                    {/* aria-describedby makes screen readers read the hint with the box (WCAG) */}
+                    {/* aria-describedby makes screen readers read the hint with the box (WCAG).
+                        toLocaleString writes 4000 as "4,000" */}
                     <textarea
                         id={props.id}
                         className="resume-input resume-textarea"
+                        maxLength={props.maxLength}
                         value={props.value}
                         onChange={(event) => props.onChange(event.target.value)}
                         aria-describedby={props.id + '-hint'}
                     />
-                    <p id={props.id + '-hint'} className="resume-hint">One bullet point per line.</p>
+                    <p id={props.id + '-hint'} className="resume-hint">
+                        One bullet point per line, up to {props.maxLength.toLocaleString('en-US')} letters.
+                    </p>
                 </>
             ) : (
                 <input
@@ -216,6 +227,7 @@ function Field(props) {
                     type={props.type || 'text'}
                     autoComplete={props.autoComplete || 'off'}
                     placeholder={props.placeholder}
+                    maxLength={props.maxLength}
                     value={props.value}
                     onChange={(event) => props.onChange(event.target.value)}
                 />
@@ -269,6 +281,7 @@ function EntryEditor(props) {
                         placeholder={field.placeholder}
                         wide={field.wide}
                         bullets={field.bullets}
+                        maxLength={mostLetters[section.key][field.key]}
                         value={entry[field.key]}
                         onChange={(value) => props.onChange(field.key, value)}
                     />
@@ -611,17 +624,39 @@ function ResumeBuilder() {
         focusNext.current = 'resume-picker';
     }
 
-    // "Delete this resume" (after checking, since it can't be undone). Your
-    // main one can't be deleted (make another one main first), so you always
-    // have one. Then your main one opens, and the focus goes to the menu (WCAG)
-    function deleteResume() {
-        if (isMain) return;
-        const name = nameOf(open);
-        if (!window.confirm('Delete "' + name + '"? This can\'t be undone.')) return;
-        changeResumes({ ...resumes, slots: resumes.slots.filter((slot) => slot.id !== open.id) });
-        setOpenId(resumes.main);
-        setMessage('Deleted "' + name + '". Now editing your main resume, "' + nameOf(mainSlotOf(resumes)) + '".');
-        focusNext.current = 'resume-picker';
+    // A Delete button in "Your resumes" deletes that one resume (after checking,
+    // since it can't be undone). Any of them can go, even your main one, as
+    // long as one is left: you always keep at least one (the backend checks
+    // that too). "Start from scratch" empties the last one instead.
+    //   - Your main one: the first of the others becomes your main one, and the
+    //     question says which, before anything is deleted
+    //   - The one you're editing: then your main one opens
+    function deleteResume(slot) {
+        if (resumes.slots.length < 2) return;
+        const name = nameOf(slot);
+        // .filter keeps every resume except this one
+        const rest = resumes.slots.filter((item) => item.id !== slot.id);
+        const wasMain = slot.id === resumes.main;
+        const wasOpen = slot.id === open.id;
+        // Your main one after this: the same one, or the first of the others
+        const newMain = wasMain ? rest[0] : mainSlotOf(resumes);
+        const question = wasMain
+            ? 'Delete "' + name + '"? It\'s your main resume, so "' + nameOf(newMain) + '" will be your main resume instead. This can\'t be undone.'
+            : 'Delete "' + name + '"? This can\'t be undone.';
+        if (!window.confirm(question)) return;
+        changeResumes({ ...resumes, main: newMain.id, slots: rest });
+        if (wasOpen) setOpenId(newMain.id);
+        // The message says everything that changed (role="status" reads it out, WCAG)
+        let said = 'Deleted "' + name + '".';
+        if (wasMain) said += ' "' + nameOf(newMain) + '" is your main resume now. Best fit uses it.';
+        if (wasOpen) said += ' Now editing "' + nameOf(newMain) + '".';
+        setMessage(said);
+        // Its Delete button is gone, so the focus goes to the Delete button that
+        // took its place (or the one above, if it was last). With just one
+        // resume left there are no Delete buttons, so it goes to the title (WCAG)
+        const place = resumes.slots.findIndex((item) => item.id === slot.id);
+        const nextOne = rest[place] ?? rest[place - 1];
+        focusNext.current = rest.length > 1 ? 'resume-delete-' + nextOne.id : 'resume-all-title';
     }
 
     // Changes one contact box. { ...a, [key]: value } copies "a" with one piece changed
@@ -637,9 +672,16 @@ function ResumeBuilder() {
         });
     }
 
-    // Adds an empty entry at the end of a section (sectionInfo is one of "sections")
+    // Adds an empty entry at the end of a section (sectionInfo is one of "sections").
+    // At most 30 in a section (mostEntries), the most the backend saves: past
+    // that, the message says so, and nothing is added
     function addEntry(sectionInfo) {
         const list = resume[sectionInfo.key];
+        if (list.length >= mostEntries) {
+            // "You can have at most 30 jobs."
+            setMessage('You can have at most ' + mostEntries + ' ' + sectionInfo.singular.toLowerCase() + 's. Remove one to add another.');
+            return;
+        }
         // A copy of the blank entry (blankResume, resume-storage.js) with a new id
         const empty = { ...blankResume[sectionInfo.key][0], id: nextId(list) };
         update({ ...resume, [sectionInfo.key]: [...list, empty] });
@@ -676,7 +718,12 @@ function ResumeBuilder() {
         update({ ...resume, skills: resume.skills.map((row) => (row.id === id ? { ...row, [key]: value } : row)) });
     }
 
+    // (At most 30 lines, like addEntry)
     function addSkill() {
+        if (resume.skills.length >= mostEntries) {
+            setMessage('You can have at most ' + mostEntries + ' skills lines. Remove one to add another.');
+            return;
+        }
         const newId = nextId(resume.skills);
         update({ ...resume, skills: [...resume.skills, { id: newId, label: '', items: '' }] });
         // The focus goes into the new line's first box, like addEntry
@@ -872,6 +919,46 @@ function ResumeBuilder() {
                         </div>
                     ) : (
                         <div className="resume-form">
+                            {/* Every resume you have, each with its own Delete button, so you
+                                can delete any one of them without opening it first.
+                                tabIndex={-1} lets the title take the focus after a delete
+                                (see deleteResume) */}
+                            <section className="resume-section" aria-labelledby="resume-all-title">
+                                <h2 id="resume-all-title" className="resume-section-title" tabIndex={-1}>Your resumes</h2>
+                                <ul className="resume-slot-list">
+                                    {resumes.slots.map((slot) => (
+                                        <li key={slot.id} className="resume-slot-row">
+                                            {/* {' '} puts a space before each tag, so screen
+                                                readers don't run the words together ("jobsMain") */}
+                                            <span className="resume-slot-name">
+                                                {nameOf(slot)}
+                                                {slot.id === resumes.main && <>{' '}<span className="resume-slot-tag">Main</span></>}
+                                                {slot.id === open.id && <>{' '}<span className="resume-slot-tag">Editing now</span></>}
+                                            </span>
+                                            {/* Only with 2 or more: you always keep one. The label says
+                                                which resume, since every row has a Delete button. It
+                                                starts with the word on the button, for voice control (WCAG) */}
+                                            {resumes.slots.length > 1 && (
+                                                <button
+                                                    type="button"
+                                                    id={'resume-delete-' + slot.id}
+                                                    className="resume-button"
+                                                    aria-label={'Delete ' + nameOf(slot)}
+                                                    onClick={() => deleteResume(slot)}
+                                                >
+                                                    Delete
+                                                </button>
+                                            )}
+                                        </li>
+                                    ))}
+                                </ul>
+                                {resumes.slots.length === 1 && (
+                                    <p className="resume-slot-note">
+                                        You always keep at least one resume. To empty this one, use "Start from scratch" at the top.
+                                    </p>
+                                )}
+                            </section>
+
                             {/* Which resume this is: its name, and whether it's your main one */}
                             <section className="resume-section" aria-labelledby="resume-this-title">
                                 <h2 id="resume-this-title" className="resume-section-title">This resume</h2>
@@ -897,9 +984,7 @@ function ResumeBuilder() {
                                 {isMain ? (
                                     <p className="resume-main-note">
                                         This is your main resume: it matches My info, and Best fit uses it.
-                                        {resumes.slots.length > 1
-                                            ? ' To delete it, make another one your main resume first.'
-                                            : ' To make one for a different kind of job, use "Copy this resume" or "New blank resume" at the top.'}
+                                        {resumes.slots.length === 1 && ' To make one for a different kind of job, use "Copy this resume" or "New blank resume" at the top.'}
                                     </p>
                                 ) : (
                                     <>
@@ -907,12 +992,10 @@ function ResumeBuilder() {
                                             Changes here stay on this resume and don't change My info. Best fit
                                             uses your main resume, "{nameOf(mainSlotOf(resumes))}".
                                         </p>
+                                        {/* (Deleting it is in "Your resumes" above) */}
                                         <div className="resume-slot-actions">
                                             <button type="button" className="resume-button" onClick={makeMain}>
                                                 Make this my main resume
-                                            </button>
-                                            <button type="button" className="resume-button" onClick={deleteResume}>
-                                                Delete this resume
                                             </button>
                                         </div>
                                     </>
@@ -930,6 +1013,7 @@ function ResumeBuilder() {
                                             type={field.type}
                                             autoComplete={field.autoComplete}
                                             wide={field.wide}
+                                            maxLength={mostLetters.contact[field.key]}
                                             value={resume.contact[field.key]}
                                             onChange={(value) => changeContact(field.key, value)}
                                         />
@@ -970,8 +1054,8 @@ function ResumeBuilder() {
                                             </button>
                                         </div>
                                         <div className="resume-fields">
-                                            <Field id={'skill-' + row.id + '-label'} label="Kind (like Languages)" value={row.label} onChange={(value) => changeSkill(row.id, 'label', value)} />
-                                            <Field id={'skill-' + row.id + '-items'} label="Skills, with commas" value={row.items} onChange={(value) => changeSkill(row.id, 'items', value)} />
+                                            <Field id={'skill-' + row.id + '-label'} label="Kind (like Languages)" maxLength={mostLetters.skills.label} value={row.label} onChange={(value) => changeSkill(row.id, 'label', value)} />
+                                            <Field id={'skill-' + row.id + '-items'} label="Skills, with commas" maxLength={mostLetters.skills.items} value={row.items} onChange={(value) => changeSkill(row.id, 'items', value)} />
                                         </div>
                                     </div>
                                 ))}

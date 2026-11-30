@@ -1,11 +1,11 @@
 import express, { type Express, type Request, type Response, type NextFunction } from 'express';
 import authRouter from './auth.js';
-import jobsRouter from './jobs.js';
+import jobsRouter, { openJobs } from './jobs.js';
 import applicationsRouter from './applications.js';
 import resumesRouter from './resumes.js';
 import accountRouter from './account.js';
 import studentProfileRouter from './student-profile.js';
-import feedRouter from './feed.js';
+import webSearchRouter from './web-search.js';
 
 const app: Express = express();
 // by default Express adds "X-Powered-By: Express" to every answer, which tells attackers
@@ -25,6 +25,30 @@ app.get('/', (req: Request, res: Response) => {
   res.send('ABOUT');
 });
 
+// GET /api/health: a tiny "are you awake?" address. It answers { ok: true } right away, with no
+// login. The website calls it the moment any page opens (frontend/src/wake-server.js): on Render's
+// free plan the server sleeps when nobody has used it for a while, and waking it takes up to a
+// minute, so this starts the wake-up while the student is still reading or typing.
+// It's under /api because the website only passes /api/... on to this server (frontend/vercel.json)
+// When /api/health last started loading the jobs (see below), in milliseconds
+let lastWarmUp = 0;
+app.get('/api/health', (req: Request, res: Response) => {
+  // It also starts loading every open job (openJobs in jobs.ts), without waiting for it. Loading them
+  // is the slow part of Opportunities' first answer (thousands of jobs, 1000 at a time), so after a
+  // wake-up, the first student used to wait for it on top of the wake-up itself. This request is
+  // usually the one that wakes the server, so the jobs are ready by the time Opportunities asks.
+  // openJobs keeps them for 5 minutes, and a student who asks while they're loading waits for that
+  // same load instead of starting another.
+  // At most once a minute, though: anyone can call this address without logging in, and if a load
+  // fails (the database is slow), nothing is kept, so without the limit every call would start a
+  // whole new load. Opportunities itself still loads the jobs whenever it needs them
+  if (Date.now() - lastWarmUp > 60_000) {
+    lastWarmUp = Date.now();
+    openJobs().catch((error) => console.error('loading the open jobs failed:', error));
+  }
+  res.json({ ok: true });
+});
+
 // S4a: your own account (GET /api/auth/me). Under /api, not /auth: the frontend's Vite proxy
 // (and the Vercel rewrite) only send /api to this server. The old /auth/signup and /auth/login
 // were deleted in Task S5, so nothing is served at /auth anymore.
@@ -38,13 +62,17 @@ app.use('/api/jobs', jobsRouter);
 // their account. Both need you to be logged in (they use authenticateToken themselves)
 app.use('/api/applications', applicationsRouter);
 app.use('/api/resumes', resumesRouter);
-// each student's own profile (the welcome guide, Edit profile, and the Profile page)
+// each student's own profile (the welcome guide and the My info page)
 app.use('/api/student-profile', studentProfileRouter);
-// the Feed: posts, comments, likes, and following (backend/sql/feed.sql)
-app.use('/api/feed', feedRouter);
+// (There used to be /api/feed here, for the Feed's posts, comments, likes, and follows. The Feed
+// was taken out in 2026-11, along with its routes, so nobody can post with no page to moderate
+// it, and its tables were deleted from the database)
 
 // Download my data, and Delete my account (the Settings page, and the Privacy Policy)
 app.use('/api/account', accountRouter);
+
+// "Search the web" on Opportunities: an AI looks for more internships on the web (web-search.ts)
+app.use('/api/web-search', webSearchRouter);
 
 // catch-all error handler: has to come after all the routes so it catches their errors.
 // Express knows this is an error handler because it takes 4 arguments (err comes first),

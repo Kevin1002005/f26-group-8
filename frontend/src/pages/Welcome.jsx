@@ -1,24 +1,27 @@
 // Welcome.jsx is the welcome guide (yoursite.com/welcome).
 // New accounts land here first (Sign up sends you here, and RequireLogin sends
-// you here from any page until you finish or skip it), so your Profile page
-// shows YOUR information instead of starting out empty.
-// It has 4 short steps, one at a time: Basics, About you, What you're looking
-// for, and Skills. Every question is optional, and "Skip the guide" ends it
-// at any point. Your answers are saved to your account when you finish (or skip).
-// The last screen points you to the Resume builder, because the Profile page
-// takes your education, experience, and projects from your resume.
+// you here from any page until you finish or skip it), so Opportunities can
+// start with jobs that fit you, and your resume starts with your details.
+// It has 3 short steps, one at a time: Basics, What you're looking for, and
+// Skills. Every question is optional except one: "Where are you in
+// school?" (high school or college) has to be answered before Next on Basics,
+// because Opportunities and Best fit use it. "Skip the guide" still ends it at
+// any point (then Opportunities asks it instead, see LevelPrompt there).
+// Your answers are saved to your account when you finish (or skip).
+// The last screen points you to the Resume builder (your education,
+// experience, and projects go there) and to Opportunities.
 // The styles for this page are in index.css, under "Welcome guide".
 
 // useState remembers the step and your answers. useRef and useEffect move the
 // keyboard focus to each new step's heading (see below)
 import { useEffect, useRef, useState } from "react";
-// Link goes to another page of our site. useNavigate sends you there from code
-import { Link, useNavigate } from "react-router";
+// Link goes to another page of our site. useNavigate sends you there from code,
+// and Navigate does it as soon as it's drawn
+import { Link, Navigate, useNavigate } from "react-router";
 // The ScoutSearch logo (components/SiteLogo.jsx)
 import SiteLogo from "../components/SiteLogo.jsx";
-// The boxes for each step. Edit profile uses the same ones (components/ProfileFields.jsx)
+// The boxes for each step. My info uses the same ones (components/ProfileFields.jsx)
 import {
-  AboutFields,
   BasicsFields,
   LookingForFields,
   SkillsField,
@@ -28,6 +31,9 @@ import { saveProfile, skipGuideForNow, useMyProfile } from "../data/profile.js";
 // Copies your name, city, school, and skills into your resume too, so the
 // Resume builder already has them (data/profile-resume-sync.js)
 import { copyProfileToResume } from "../data/profile-resume-sync.js";
+// Who's logged in, read before saving, so the resume copy goes to the same
+// account even if someone logs out meanwhile (login-status.js)
+import { loggedInId } from "../login-status.js";
 // The name on your account, to fill in the Name box for you
 import { useCurrentUser } from "../use-current-user.js";
 
@@ -37,19 +43,16 @@ const steps = [
   {
     label: "Basics",
     title: "The basics",
-    subtitle: "Who you are and where you study.",
+    subtitle: "Sets which jobs you see first, and fills in your resume.",
     Fields: BasicsFields,
   },
-  {
-    label: "About you",
-    title: "About you",
-    subtitle: "A one-line headline and a few sentences, in your own words.",
-    Fields: AboutFields,
-  },
+  // (2026-11-22) The "About you" step (a headline and a few sentences) was
+  // taken out: nobody sees a profile anymore and matching doesn't use them,
+  // so asking students (many under 18) for them had no reason
   {
     label: "Looking for",
     title: "What you're looking for",
-    subtitle: "So employers can see if you're a fit at a glance.",
+    subtitle: "So Opportunities can put the jobs that fit you first.",
     Fields: LookingForFields,
   },
   {
@@ -62,8 +65,8 @@ const steps = [
 
 // ---------- Pieces of the page ----------
 
-// The row of 4 bars that fill in as you go, each with its step's name.
-// <ol> is a numbered list, so screen readers hear "list, 4 items", and
+// The row of 3 bars that fill in as you go, each with its step's name.
+// <ol> is a numbered list, so screen readers hear "list, 3 items", and
 // aria-current="step" marks the step you're on (WCAG)
 function StepBars(props) {
   return (
@@ -95,7 +98,7 @@ function Welcome() {
   const profile = useMyProfile();
   const me = useCurrentUser();
 
-  // Which step is showing: 0 to 3 are the steps, 4 (steps.length) is "You're all set"
+  // Which step is showing: 0 to 2 are the steps, 3 (steps.length) is "You're all set"
   const [current, setCurrent] = useState(0);
   // Your answers, once you start typing. Until then (null), the boxes show
   // what's already saved, with your account's name in the Name box
@@ -104,13 +107,18 @@ function Welcome() {
   const [saving, setSaving] = useState(false);
   // What went wrong, if saving didn't work
   const [message, setMessage] = useState("");
+  // The message under "Where are you in school?" when Next was pressed
+  // without picking ("" when it's fine). See BasicsFields in ProfileFields.jsx
+  const [levelError, setLevelError] = useState("");
 
   // What the boxes show: your answers, or what's saved so far.
   // "||" means "use the first one that isn't empty"
   const shown = draft ?? { ...profile.data, name: profile.data.name || me.name };
-  // The boxes call this with the part that changed, like { city: "Boston" }
+  // The boxes call this with the part that changed, like { city: "Boston" }.
+  // Picking high school or college takes its error message away
   function change(fields) {
     setDraft({ ...shown, ...fields });
+    if (fields.level) setLevelError("");
   }
 
   // After the step changes, put the keyboard focus on the new step's
@@ -126,6 +134,15 @@ function Welcome() {
     headingRef.current?.focus();
   }, [current]);
 
+  // Someone who finished (or skipped) the guide before can still end up here:
+  // an old "confirm your email" link opens Log in with ?next=welcome, which
+  // sends you here (see pageAfterLogin in Login.jsx). Once the server says
+  // you've done the guide, and you haven't started typing, go on to
+  // Opportunities instead. (Not after Finish: "You're all set" is the last step)
+  if (profile.state === "ready" && !profile.needsGuide && draft === null && current === 0) {
+    return <Navigate to="/discovery" replace />;
+  }
+
   const isDone = current === steps.length;
   const isLastStep = current === steps.length - 1;
   const step = steps[current];
@@ -133,6 +150,15 @@ function Welcome() {
   // "Next", or "Finish" on the last step. Finish saves everything and marks
   // the guide as done (true), then shows "You're all set"
   async function handleNext() {
+    // The Basics step can't be left without "Where are you in school?": it's
+    // the one question Opportunities needs to start with what you can apply to.
+    // The message shows under it, and the focus goes to the first choice, so
+    // screen readers read the question and the message together (WCAG)
+    if (step.Fields === BasicsFields && !shown.level) {
+      setLevelError("Choose high school or college, so Opportunities can show what you can apply to.");
+      document.getElementById("profile-level-high-school")?.focus();
+      return;
+    }
     if (!isLastStep) {
       setCurrent(current + 1);
       return;
@@ -140,11 +166,14 @@ function Welcome() {
     setSaving(true);
     setMessage("");
     try {
-      await saveProfile(shown, true);
+      // whose: read now, before waiting for the server
+      const account = loggedInId();
+      await saveProfile(shown, true, account);
       // Then your resume. It waits for this, so the Resume builder already
       // has your answers if you open it right away. (If it doesn't work, your
-      // profile is still saved, so the guide carries on)
-      await copyProfileToResume(profile.data, shown, me.email).catch(() => {});
+      // profile is still saved, so the guide carries on.) Only YOUR resume:
+      // if someone else logged in meanwhile, it's skipped
+      await copyProfileToResume(profile.data, shown, me.email, account).catch(() => {});
       setCurrent(steps.length);
     } catch (error) {
       // Stay on this step, so you can press Finish again
@@ -157,12 +186,24 @@ function Welcome() {
   // done, and opens Opportunities. If it can't be saved (no internet), the
   // guide still goes away for this visit, so you're never stuck on it
   async function handleSkip() {
-    setSaving(true);
-    try {
-      await saveProfile(shown, true);
-      await copyProfileToResume(profile.data, shown, me.email).catch(() => {});
-    } catch {
+    // Nothing typed yet, and the server hasn't sent your profile (it may still
+    // be waking up): the boxes are empty only because nothing has arrived yet.
+    // Saving them would write empty boxes over a profile you already have, so
+    // just leave the guide for this visit, without saving anything
+    if (draft === null && profile.state !== "ready") {
       skipGuideForNow();
+      navigate("/discovery", { replace: true });
+      return;
+    }
+    setSaving(true);
+    // whose: read before waiting, like Finish above
+    const account = loggedInId();
+    try {
+      await saveProfile(shown, true, account);
+      await copyProfileToResume(profile.data, shown, me.email, account).catch(() => {});
+    } catch {
+      // (only for this account: if someone else logged in meanwhile, it's not their skip)
+      if (loggedInId() === account) skipGuideForNow();
     }
     // replace: pressing Back from Opportunities doesn't bring the guide back
     navigate("/discovery", { replace: true });
@@ -199,8 +240,8 @@ function Welcome() {
             {firstName ? "Welcome to ScoutSearch, " + firstName : "Welcome to ScoutSearch"}
           </h1>
           <p className="welcome-subtitle">
-            Set up your profile in about two minutes. Every question is optional,
-            and you can change your answers any time on Edit profile.
+            Set up your profile in about two minutes. Only "Where are you in school?"
+            is required, and you can change your answers any time on My info.
           </p>
 
           {isDone ? (
@@ -215,16 +256,13 @@ function Welcome() {
                 You're all set
               </h2>
               <p className="welcome-done-text">
-                Your profile is saved. Next, build your resume: your education,
-                experience, and projects show up on your profile from there, so
-                you only type them once.
+                Your details are saved. Next, build your resume: your name,
+                school, and skills are already on it, and you add your education,
+                experience, and projects there. Or start looking for opportunities.
               </p>
               <div className="welcome-done-links">
                 <Link to="/resume" className="welcome-main-button">
                   Build your resume
-                </Link>
-                <Link to="/profile" className="welcome-other-button">
-                  See your profile
                 </Link>
                 <Link to="/discovery" className="welcome-other-button">
                   Find opportunities
@@ -235,7 +273,7 @@ function Welcome() {
             // ----- One step -----
             <section className="welcome-step-box" aria-labelledby="welcome-step-title">
               <StepBars current={current} />
-              {/* "Step 2 of 4" in words, so the bars aren't the only way to tell */}
+              {/* "Step 2 of 3" in words, so the bars aren't the only way to tell */}
               <p className="welcome-step-count">
                 Step {current + 1} of {steps.length}
               </p>
@@ -254,7 +292,7 @@ function Welcome() {
               {/* This step's boxes. step.Fields is one of the groups from
                   ProfileFields.jsx, so <step.Fields /> draws that group */}
               <div className="welcome-fields">
-                <step.Fields profile={shown} onChange={change} />
+                <step.Fields profile={shown} onChange={change} levelError={levelError} />
               </div>
 
               {/* role="alert" reads the problem out as soon as it shows up (WCAG) */}

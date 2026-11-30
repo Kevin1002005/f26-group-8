@@ -14,17 +14,24 @@
 import express from 'express';
 import { supabase } from './db.js';
 import { authenticateToken, requireRole } from './middleware.js';
+// the title rule employer posts are checked against (the same list as jobs.sql step 5)
 import { NOT_FOR_OUR_STUDENTS } from './job-sources/shared.js';
-import { fitFor, fitsMajor, mentions, studentFrom, RELATED_MAJORS, type Student } from './fit.js';
+// what a post says about grades and cost, for high schoolers' filters (high-school.ts)
+import { factsOf } from './high-school.js';
+// "Picked for you" (picks.ts)
+import { pickForYou } from './picks.js';
+// mainResumeOf: Best fit reads the student's MAIN resume (they can keep up to 5, resume-set.ts)
+import { mainResumeOf } from './resume-set.js';
+import { asksForExperience, checklistFor, fitFor, fitsMajor, mentions, studentFrom, RELATED_MAJORS, type Student } from './fit.js';
 import { refreshSources, runImport } from './import-runner.js';
 import { closestMiles, findPlace, nameKey, placesIn, statesIn, STATES, type Place, type Where } from './places.js';
-import { buildIndex, jobsMentioning, type WordIndex } from './word-index.js';
+import { buildIndex, jobsMentioning, slowChecksFor, type WordIndex } from './word-index.js';
 
 const router = express.Router();
 
 // the columns we send to the frontend: the contract's Job, plus source and status.
 // external_id and last_seen_at are only for the importer, so they stay out.
-const JOB_COLUMNS =
+export const JOB_COLUMNS =
   'id, title, organization, type, level, location, setting, paid, pay_text, deadline, ' +
   'description, requirements, apply_url, posted_by, created_at, posted_at, source, status';
 
@@ -162,8 +169,24 @@ router.get('/', async (req, res) => {
 // &major=only    only jobs that fit your major (from your profile)
 //       =related your major, or a field next to it (RELATED_MAJORS in fit.ts)
 // &sort=         newest (the default) | fit | deadline | company
+// &added_since=  a time ("2026-11-22T15:04:05.000Z"): only jobs ScoutSearch saved after it, for
+//                "3 new matches since your last visit" on Opportunities (plan item #23)
+// &experience=hide  leave out jobs whose post asks for 1 or more years of work experience (an AI
+//                read it: ai_years). A post that doesn't say stays. hidden_for_experience says how many
+//                were left out
+// For high schoolers' filters (what a post says is read by high-school.ts; one that doesn't say stays):
+// &cost=free-or-paid  leave out programs that cost money to attend ("Free or paid only")
+// &near_me=1     within 25 miles of the city on their profile, or remote ("Near me or online").
+//                near_me in the answer is that city, or null if their profile has no city we can
+//                find (then only remote jobs are kept, and the page asks for their city)
+// &grade=mine    leave out jobs whose post says they're for other grades than theirs (from the class
+//                year on their profile). grade in the answer is their grade, or null if we can't tell
+//                (then this filter is skipped, and grade_ignored is true)
 // &page=         1, 2, 3... (50 jobs a page)
-// -> { jobs: [each job, plus fit: { score, reasons }], total, more, major,
+// -> { jobs: [each job, plus fit: { score, reasons } and checklist: "Can I apply?" (checklistFor
+//      in fit.ts: [{ kind, text, status, note }])], total, more, major,
+//      major_ignored: true if &major= was skipped, because the major on the profile has no words
+//            we can look for (then the page suggests picking one from the list),
 //      near: where &location= was found ({ city: "Worcester, MA", within: 25 } or { state: "Massachusetts" }),
 //            or null (no location, or one we couldn't find: then it matches the words, the old way),
 //      suggestions: when fewer than 10 jobs match, ways to see more (see pickJobs) }
@@ -177,8 +200,10 @@ const CACHE_MS = Number(process.env.JOBS_CACHE_SECONDS ?? 300) * 1000;
 type ListedJob = Record<string, unknown> & {
   id: string; title: string; organization: string; type: string; level: string; setting: string | null;
   paid: boolean | null; location: string | null; deadline: string | null; posted_at: string | null;
+  created_at?: string | null;  // when ScoutSearch first saved it
   description: string | null; requirements: string[] | null;
   ai_majors?: string[] | null; ai_skills?: string[] | null; ai_tagged_at?: string | null;
+  ai_years?: number | null; ai_years_quote?: string | null; ai_must_skills?: string[] | null;
 };
 export type OpenJob = { job: ListedJob; text: string; places: Place[]; states: string[] };
 // each open job, with all its words in lower case (text), for matching, and the US places in
@@ -188,10 +213,16 @@ export type OpenJob = { job: ListedJob; text: string; places: Place[]; states: s
 // is one lookup instead of reading every job
 export type OpenJobs = { jobs: OpenJob[]; texts: string[]; index: WordIndex };
 let openJobsCache: { at: number; open: OpenJobs } | null = null;
-// Best fit also reads each job's AI tags (ai-tags.ts). If jobs.sql step 8 hasn't been run yet,
-// those columns don't exist, so we ask without them instead of breaking Opportunities
-const AI_COLUMNS = ', ai_majors, ai_skills, ai_tagged_at';
-let aiColumnsMissing = false;
+// Best fit also reads each job's AI tags (ai-tags.ts): step 8's majors and skills, and step 10's
+// years of experience and must-have skills. If a step hasn't been run yet, its columns don't
+// exist, so we ask with the ones before it instead of breaking Opportunities (or losing the
+// majors and skills just because step 10 is missing)
+const AI_COLUMN_SETS = [
+  ', ai_majors, ai_skills, ai_tagged_at, ai_years, ai_years_quote, ai_must_skills',   // steps 8 and 10
+  ', ai_majors, ai_skills, ai_tagged_at',                                             // step 8 only
+  '',                                                                                 // neither
+];
+let aiColumnSet = 0;
 
 // Goes up by one each time forgetOpenJobs runs (a job changed). A load that started reading
 // before that read the OLD jobs, so it must not be kept: without this, it would finish after the
@@ -240,7 +271,7 @@ async function loadOpenJobs(): Promise<OpenJobs | null> {
   for (let from = 0; from < 20000; from += 1000) {
     const { data, error } = await supabase
       .from('jobs')
-      .select(JOB_COLUMNS + (aiColumnsMissing ? '' : AI_COLUMNS))
+      .select(JOB_COLUMNS + AI_COLUMN_SETS[aiColumnSet])
       .eq('status', 'open')
       .or(`deadline.is.null,deadline.gte.${today()}`)
       .order('posted_at', { ascending: false, nullsFirst: false })
@@ -248,10 +279,12 @@ async function loadOpenJobs(): Promise<OpenJobs | null> {
       .order('id')
       .range(from, from + 999);
     // 42703 = "that column doesn't exist". If it's one of the AI columns, ask again from the
-    // start without them (any other missing column is a real problem, reported below)
-    if (error && error.code === '42703' && /ai_/.test(error.message) && !aiColumnsMissing) {
-      console.error('jobs.sql step 8 (AI tags) hasn\'t been run yet, so Best fit works without AI tags');
-      aiColumnsMissing = true;
+    // start with fewer of them (any other missing column is a real problem, reported below)
+    if (error && error.code === '42703' && /ai_/.test(error.message) && aiColumnSet < AI_COLUMN_SETS.length - 1) {
+      console.error(aiColumnSet === 0
+        ? 'jobs.sql step 10 (AI years and must-have skills) hasn\'t been run yet, so Best fit works without them'
+        : 'jobs.sql step 8 (AI tags) hasn\'t been run yet, so Best fit works without AI tags');
+      aiColumnSet++;
       return loadOpenJobs();
     }
     if (error) {
@@ -320,11 +353,17 @@ router.get('/for-me', authenticateToken, async (req, res) => {
   const sortChoice = readFilter(req.query.sort, ['newest', 'fit', 'deadline', 'company']);
   const major = readFilter(req.query.major, ['only', 'related']);
   const withinChoice = readFilter(req.query.within, ['10', '25', '50', '100']);
+  const experience = readFilter(req.query.experience, ['hide']);
+  const cost = readFilter(req.query.cost, ['free-or-paid']);
+  const nearMeChoice = readFilter(req.query.near_me, ['1']);
+  const gradeChoice = readFilter(req.query.grade, ['mine']);
   const include = readWords(req.query.include);
   const exclude = readWords(req.query.exclude);
   const hide = readCompanies(req.query.hide);
   if (type === null || level === null || setting === null || paid === null || posted === null || deadline === null
-    || sortChoice === null || major === null || withinChoice === null || include === null || exclude === null || hide === null) {
+    || sortChoice === null || major === null || withinChoice === null || experience === null
+    || cost === null || nearMeChoice === null || gradeChoice === null
+    || include === null || exclude === null || hide === null) {
     return res.status(400).json({ error: 'Unknown filter value' });
   }
   const sort = sortChoice ?? 'newest';
@@ -340,6 +379,16 @@ router.get('/for-me', authenticateToken, async (req, res) => {
   }
   const q = cleanBox(qText, /[^\p{L}\p{M}\p{N}\s-]/gu, 100);
   const location = cleanBox(locationText, /[^\p{L}\p{M}\p{N}\s,.'-]/gu, 60);
+  // &added_since=: a time, as text (at most 40 letters). Anything that isn't a time is a 400.
+  // It's kept between a year ago and now, so a wrong clock on the student's computer (a time in
+  // the future) just means "nothing new yet"
+  const sinceText = req.query.added_since;
+  let addedSince: number | undefined;
+  if (sinceText !== undefined && sinceText !== '') {
+    const time = typeof sinceText === 'string' && sinceText.length <= 40 ? Date.parse(sinceText) : NaN;
+    if (!Number.isFinite(time)) return res.status(400).json({ error: 'Unknown date' });
+    addedSince = Math.min(Math.max(time, Date.now() - 366 * 24 * 60 * 60 * 1000), Date.now());
+  }
 
   // the student (for best fit and "only my major") and the jobs, all at once
   const me = req.user!.id;
@@ -353,10 +402,12 @@ router.get('/for-me', authenticateToken, async (req, res) => {
     return res.status(500).json({ error: 'Database error' });
   }
   if (all === null) return res.status(500).json({ error: 'Database error' });
-  const student = studentFrom(profile.data?.data, resume.data?.data);
-  if (major && student.majorWords.length === 0) {
-    return res.status(400).json({ error: 'Add your major to your profile first' });
-  }
+  const student = studentFrom(profile.data?.data, mainResumeOf(resume.data?.data));
+  // "For your major" needs words to look for. A typed-in major with none we can use (like
+  // "General Studies", or a short form that isn't in MAJOR_SHORT_FORMS in fit.ts) used to get a
+  // 400 here, and Opportunities then showed no jobs at all. Now the major filter is skipped
+  // instead, and major_ignored tells the page to suggest picking a major from the list
+  const majorIgnored = Boolean(major) && student.majorWords.length === 0;
 
   // &location= on the map (places.ts). A city typed without a state ("Worcester") is their own
   // city if it has that name, or else the one in their home state (from the city on their
@@ -365,18 +416,64 @@ router.get('/for-me', authenticateToken, async (req, res) => {
   const homeState = home?.kind === 'city' ? home.place.state : home?.state;
   const near = location ? findPlace(location, homeState ? [homeState] : [], home?.kind === 'city' ? home.place : null) : null;
   const within = Number(withinChoice ?? 25);
+  // "Near me or online": the city on their profile, if it's on the map
+  const homeCity = home?.kind === 'city' ? home.place : null;
+  const nearMe = nearMeChoice ? { home: homeCity, within: NEAR_ME_MILES } : undefined;
+  // "My grade": skipped if we can't tell their grade
+  const gradeIgnored = Boolean(gradeChoice) && student.grade === null;
 
   // filter, sort, one page of 50 (each with its fit), and the "see more" suggestions
-  const picked = pickJobs(all, student, {
-    type, level, setting, paid, posted, deadline, q, location, near, within, hide, include, exclude, major, sort, page,
+  const { hiddenForExperience, ...picked } = pickJobs(all, student, {
+    type, level, setting, paid, posted, deadline, q, location, near, within, hide, include, exclude,
+    major: majorIgnored ? undefined : major, sort, page, addedSince, experience,
+    cost, nearMe, grade: gradeChoice && student.grade !== null ? student.grade : undefined,
   });
   // { jobs, total, more, suggestions } from pickJobs, plus your major and where it looked
   res.json({
     ...picked,
+    hidden_for_experience: hiddenForExperience,
+    near_me: homeCity ? { city: `${homeCity.city}, ${homeCity.state}`, within: NEAR_ME_MILES } : null,
+    grade: student.grade,
+    grade_ignored: gradeIgnored,
     major: student.major,
+    major_ignored: majorIgnored,
     near: near?.kind === 'city' ? { city: `${near.place.city}, ${near.place.state}`, within }
       : near?.kind === 'state' ? { state: STATES[near.state] } : null,
   });
+});
+
+
+// ---------- GET /api/jobs/picked ----------
+// "Picked for you" on Opportunities: 3 jobs that fit you best (picks.ts explains how they're chosen)
+// &round=   0 (the default), 1, 2...: "Show different ones" asks for the next 3. After the last
+//           set it starts over
+// &hide=    a company you've hidden (repeat it for more), like /for-me
+// -> { jobs: [3 jobs, each with fit and checklist like /for-me's], round, rounds (how many sets of
+//      3 there are), level ('high-school' or 'college'), ignored: why there are none ('level':
+//      high school or college isn't picked yet; 'profile': no major and fewer than 2 skills) or null }
+router.get('/picked', authenticateToken, async (req, res) => {
+  const roundText = req.query.round ?? '0';
+  if (typeof roundText !== 'string' || !/^\d{1,3}$/.test(roundText)) return res.status(400).json({ error: 'Unknown round' });
+  const hide = readCompanies(req.query.hide);
+  if (hide === null) return res.status(400).json({ error: 'Unknown filter value' });
+
+  // the student, the jobs on their tracker (never picked again), and the jobs, all at once
+  const me = req.user!.id;
+  const [profile, resume, tracker, all] = await Promise.all([
+    supabase.from('student_profiles').select('data').eq('student_id', me).maybeSingle(),
+    supabase.from('resumes').select('data').eq('student_id', me).maybeSingle(),
+    supabase.from('applications').select('job_id').eq('student_id', me),
+    openJobs(),
+  ]);
+  if (profile.error || resume.error || tracker.error) {
+    console.error('student lookup for picks failed:', profile.error ?? resume.error ?? tracker.error);
+    return res.status(500).json({ error: 'Database error' });
+  }
+  if (all === null) return res.status(500).json({ error: 'Database error' });
+  const student = studentFrom(profile.data?.data, mainResumeOf(resume.data?.data));
+  const tracked = new Set((tracker.data ?? []).map((row) => row.job_id).filter((id): id is string => typeof id === 'string'));
+  const picked = pickForYou(all, student, { round: Number(roundText), hide, tracked });
+  res.json({ ...picked, level: student.level });
 });
 
 // The filters pickJobs uses: the ones read from the address above, plus where &location= is
@@ -387,7 +484,14 @@ export type Picks = {
   q: string; location: string; near: Where | null; within: number;
   hide: string[]; include: string[]; exclude: string[]; major?: string;
   sort?: string; page?: number;
+  addedSince?: number;   // only jobs ScoutSearch saved after this time (in milliseconds), see &added_since=
+  experience?: string;   // 'hide': leave out jobs whose post asks for years of experience (&experience=)
+  cost?: string;         // 'free-or-paid': leave out programs that cost money to attend (&cost=)
+  nearMe?: { home: Place | null; within: number };   // near their city or remote (&near_me=1)
+  grade?: number;        // leave out jobs whose post says they're for other grades (&grade=mine)
 };
+// "Near me or online": how far from their city counts as near (most high schoolers can't drive far)
+const NEAR_ME_MILES = 25;
 
 // "See more" suggestions, for when only a few jobs match (fewer than FEW):
 //   { kind: 'wider', within: 50, count }   this many more within 50 miles
@@ -409,7 +513,8 @@ const WIDER: Record<number, number> = { 10: 25, 25: 50, 50: 100 };
 // Fast checks come first, and a job's Best fit is only worked out when it's needed: for every
 // matching job when sorting by best fit, otherwise only for the 50 on the page.
 // Words are matched with the word index (word-index.ts); useIndex: false reads every job instead,
-// which is slower but gives the same answers (pick-jobs.test.ts checks that it does)
+// which is slower but gives the same answers (pick-jobs.test.ts checks that it does), except the
+// two cases word-index.ts explains: words with no letters, and a request that reads too much
 export function pickJobs(open: OpenJobs, student: Student, f: Picks, useIndex = true) {
   const day = 24 * 60 * 60 * 1000;
   const postedDays: Record<string, number> = { day: 1, week: 7, month: 31 };
@@ -422,15 +527,20 @@ export function pickJobs(open: OpenJobs, student: Student, f: Picks, useIndex = 
   let widerCount = 0;
   let remoteCount = 0;
   let relatedCount = 0;
+  let hiddenForExperience = 0;
 
   // Which jobs mention a word, from the index: worked out the first time a word comes up in this
   // request, then kept (each word is checked against every job, so this saves thousands of lookups).
-  // Kept under the word as it's written ("Excel"): jobsMentioning ignores upper/lower case itself
+  // Kept under the word as it's written ("Excel"): jobsMentioning ignores upper/lower case itself.
+  // slow is this request's allowance for words the index can't answer by itself (word-index.ts),
+  // so odd made-up skills or filter words can't make one page load read every job over and over.
+  // The filters (include, exclude) are checked first, below, so they always get their share
+  const slow = slowChecksFor(open.texts);
   const marks = new Map<string, Uint8Array>();
   const jobsWith = (word: string) => {
     let found = marks.get(word);
     if (!found) {
-      found = jobsMentioning(open.index, open.texts, word);
+      found = jobsMentioning(open.index, open.texts, word, slow);
       marks.set(word, found);
     }
     return found;
@@ -446,8 +556,27 @@ export function pickJobs(open: OpenJobs, student: Student, f: Picks, useIndex = 
     if (f.setting && job.setting !== f.setting) return;
     if (f.paid && job.paid !== (f.paid === 'true')) return;
     if (postedSince && !(job.posted_at && Date.parse(job.posted_at) >= postedSince)) return;
+    // new since your last visit: saved by ScoutSearch after that time (whenever the company posted it).
+    // created_at is when the job's row was made, and a plain import or Refresh never changes it
+    // (import-runner.ts leaves it out of the upsert). A few rare cases still make a new row for a job
+    // we had before, so an old posting can count as new once: a company's own board taking over from
+    // an aggregator's copy (Adzuna, JSearch), or mergeSimilarJobs (job-sources/shared.ts) keeping a
+    // different copy of the same posting. An employer's job approved later keeps the time it was
+    // first sent, so it may never count as new. Carrying created_at over in those cases is a bigger
+    // change, left for later
+    if (f.addedSince !== undefined && !(typeof job.created_at === 'string' && Date.parse(job.created_at) > f.addedSince)) return;
     if (f.deadline === 'has' && !job.deadline) return;
     if (f.deadline === 'soon' && !(job.deadline && job.deadline <= soon)) return;
+    // high schoolers' filters, from what the post says (factsOf in high-school.ts; a post that
+    // doesn't say stays): "Free or paid only" leaves out programs that cost money to attend,
+    // "My grade" leaves out jobs for other grades, and "Near me or online" keeps jobs within
+    // NEAR_ME_MILES of their city, or remote (with no city on the map, only remote ones)
+    if (f.cost === 'free-or-paid' && (factsOf(job).cost ?? 0) > 0) return;
+    if (f.grade !== undefined) {
+      const grades = factsOf(job).grades;
+      if (grades && !grades.includes(f.grade)) return;
+    }
+    if (f.nearMe && job.setting !== 'remote' && !(f.nearMe.home && closestMiles(places, f.nearMe.home) <= f.nearMe.within)) return;
     if (f.q) {
       const shown = [job.title, job.organization, job.location ?? ''].join(' ').toLowerCase();
       if (!f.q.split(' ').every((w) => shown.includes(w))) return;
@@ -488,13 +617,19 @@ export function pickJobs(open: OpenJobs, student: Student, f: Picks, useIndex = 
     const inMajor = !f.major || fitsMajor(job, student.major, student.majorWords).fits
       || (f.major === 'related' && inRelated());
 
+    // &experience=hide: a job whose post asks for 1 or more years of work experience (an AI read
+    // it, asksForExperience in fit.ts) is left out, and counted, so the page can say how many.
+    // It's checked last, so the count is only jobs that every other filter kept
+    const tooMuchExperience = f.experience === 'hide' && asksForExperience(job);
+
     // counted for the suggestions, whether or not it's shown
-    if (remoteJob && inMajor) remoteCount++;
+    if (remoteJob && inMajor && !tooMuchExperience) remoteCount++;
     if (inPlace && inMajor) {
-      kept.push({ job, text, has });
-    } else if (inMajor && inWider) {
+      if (tooMuchExperience) hiddenForExperience++;
+      else kept.push({ job, text, has });
+    } else if (inMajor && inWider && !tooMuchExperience) {
       widerCount++;
-    } else if (inPlace && f.major === 'only' && inRelated()) {
+    } else if (inPlace && f.major === 'only' && !tooMuchExperience && inRelated()) {
       relatedCount++;
     }
   });
@@ -514,13 +649,17 @@ export function pickJobs(open: OpenJobs, student: Student, f: Picks, useIndex = 
   if (f.sort === 'deadline') scored.sort((a, b) => (a.job.deadline ?? '9999-12-31').localeCompare(b.job.deadline ?? '9999-12-31'));
   if (f.sort === 'company') scored.sort((a, b) => a.job.organization.localeCompare(b.job.organization) || a.job.title.localeCompare(b.job.title));
 
-  // one page of 50, each with its fit: { score, reasons }
+  // one page of 50, each with its fit: { score, reasons }, and its "Can I apply?" checklist
+  // (checklistFor in fit.ts; only for the 50 on the page, so it costs almost nothing)
   const from = ((f.page ?? 1) - 1) * PAGE_SIZE;
   const jobs = scored.slice(from, from + PAGE_SIZE).map((k) => {
     const fit = 'fit' in k ? (k.fit as ReturnType<typeof fitFor>) : fitFor(k.job, k.text, student, k.has);
-    return { ...k.job, fit: { score: fit.score, reasons: fit.reasons } };
+    return { ...k.job, fit: { score: fit.score, reasons: fit.reasons }, checklist: checklistFor(k.job, student, k.has) };
   });
-  return { jobs, total: kept.length, more: from + PAGE_SIZE < kept.length, suggestions };
+  // a real student's words shouldn't come near the limit, so say in the server log when a request
+  // hits it (only how many words were skipped, nothing about the student)
+  if (slow.skipped > 0) console.error(`for-me: skipped ${slow.skipped} slow word checks (over the limit for one request)`);
+  return { jobs, total: kept.length, more: from + PAGE_SIZE < kept.length, suggestions, hiddenForExperience };
 }
 
 
@@ -560,10 +699,22 @@ async function readRefresh(): Promise<RefreshRow | null | undefined> {
 router.get('/refresh', authenticateToken, async (req, res) => {
   const row = await readRefresh();
   if (row === undefined) return res.status(500).json({ error: 'Database error' });
-  res.json({ refresh: refreshInfo(row) });
+  const info = refreshInfo(row);
+  // still going here, even if it started over 30 minutes ago (refreshRunning, below)
+  res.json({ refresh: { ...info, running: info.running || refreshRunning } });
 });
 
+// true while this server is running a Refresh import. The 30-minute turn only limits how often one
+// STARTS; a slow one (many boards, slow sites) could still be going 30 minutes later, and two at
+// once would hold twice the memory. So a new turn isn't taken while one is still running here
+let refreshRunning = false;
+
 router.post('/refresh', authenticateToken, async (req, res) => {
+  if (refreshRunning) {
+    const current = await readRefresh();
+    if (current === undefined) return res.status(500).json({ error: 'Database error' });
+    return res.json({ started: false, refresh: { ...refreshInfo(current), running: true } });
+  }
   const now = new Date();
   // "take the turn": one update that only matches if the last check started over 30 minutes
   // ago. Two people pressing Refresh at the same moment can't both get it
@@ -606,11 +757,15 @@ router.post('/refresh', authenticateToken, async (req, res) => {
       .eq('started_at', row!.started_at);
     if (finishError) console.error('refresh finish failed:', finishError);
   };
+  refreshRunning = true;
   runImport(refreshSources())
     .then((worked) => finish(worked))
     .catch((err) => {
       console.error('refresh import failed:', err);
       return finish(false);
+    })
+    .finally(() => {
+      refreshRunning = false;
     });
   res.status(202).json({ started: true, refresh: refreshInfo(row) });
 });

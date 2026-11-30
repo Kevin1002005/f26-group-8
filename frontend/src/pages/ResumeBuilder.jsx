@@ -1,8 +1,18 @@
 // ResumeBuilder.jsx is the Resume builder (yoursite.com/resume).
 // Type your details in the form on the left, and the resume on the right
 // updates as you type. "Download PDF" saves it to your computer.
-//   - It opens with a made-up example (clearly labeled), so you can see how
-//     a finished resume looks. "Start from scratch" empties it.
+//   - Until you have a resume, it shows a made-up example (clearly labeled),
+//     so you can see how a finished resume looks. The example can't be typed
+//     in: "Start my resume" opens your own instead, with your profile's name,
+//     city, school, and skills filled in. (Before, typing one
+//     letter in the example saved ALL of it as yours, and its made-up school,
+//     jobs, and skills then showed on your Profile and counted in Best fit.)
+//   - "Start from scratch" empties the resume you're editing.
+//   - You can keep up to 5 resumes (one for software jobs, one for
+//     restaurant jobs...). The menu at the top picks which one you're
+//     editing; "Copy this resume" and "New blank resume" make another.
+//     "Your resumes" lists them all, each with a Delete button. Your
+//     MAIN one is the one that matches My info, and the one Best fit reads.
 //   - Everything saves to your account as you type, so it's there on any
 //     device. It's kept in this browser too, for when the server can't be
 //     reached (resume-storage.js).
@@ -20,26 +30,46 @@
 import { useEffect, useRef, useState } from 'react';
 // NavBar is the bar across the top of the page (components/NavBar.jsx).
 import NavBar from '../components/NavBar.jsx';
-// The saved resume, the example, and the empty one (resume-storage.js), and:
-//   watchOtherTabs       keeps two open tabs showing the same resume
-//   watchAccountResume   gets your account's resume (saved on another device, maybe)
-//   useResumeSync        whether it's saved to your account yet
+// Your saved resumes, the example, and the empty one (resume-storage.js), and:
+//   watchOtherTabs       keeps two open tabs showing the same resumes
+//   watchAccountResume   gets your account's resumes (saved on another device, maybe)
+//   useResumeSync        whether they're saved to your account yet
 //   keepThisResume / takeOtherResume   the two answers when another device
-//                        saved a different one first
+//                        saved different ones first
+//   mainSlotOf, nameOf, setOf, mostResumes, mostNameLetters   for keeping more
+//                        than one resume (see "More than one resume" there)
+//   mostLetters, mostEntries   how long each box, and each section, can get
 import {
     blankResume,
     exampleResume,
     keepThisResume,
-    loadResume,
-    saveResume,
+    loadResumes,
+    mainSlotOf,
+    mostEntries,
+    mostLetters,
+    mostNameLetters,
+    mostResumes,
+    nameOf,
+    saveResumes,
+    setOf,
     takeOtherResume,
     useResumeSync,
     watchAccountResume,
     watchOtherTabs,
 } from '../resume-storage.js';
 // Copies your name, location, first school, and skills to your profile when you
-// change them here, so the Profile page matches (data/profile-resume-sync.js)
-import { copyResumeToProfile } from '../data/profile-resume-sync.js';
+// change them here, so My info matches (data/profile-resume-sync.js).
+// copyProfileToResume goes the other way: "Start my resume" uses it to fill in
+// your profile's details, the same way the welcome guide does
+import { copyProfileToResume, copyResumeToProfile } from '../data/profile-resume-sync.js';
+// Your profile (latestProfile asks the server if it hasn't answered yet), and an
+// empty one to compare it with, for "Start my resume" (data/profile.js)
+import { emptyProfile, latestProfile } from '../data/profile.js';
+// Who's logged in, read before waiting for the server in "Start my resume", so
+// your profile only goes onto YOUR resume (login-status.js)
+import { loggedInId } from '../login-status.js';
+// Your account's email, which also goes on a new resume, like in the welcome guide
+import { useCurrentUser } from '../use-current-user.js';
 
 // ---------- The repeating sections ----------
 // Education, Projects, and Experience all work the same way: a list of
@@ -113,6 +143,22 @@ function toBullets(text) {
     return text.split('\n').map((line) => line.trim()).filter((line) => line !== '');
 }
 
+// Opens the browser's print window with the page named "title" for a moment:
+// the page's name becomes the PDF file's name. It goes back to normal after
+// the window closes. "afterprint" is the browser saying the print window
+// closed. On computers, window.print() waits for that anyway, but on phones it
+// comes back right away, before the PDF is made, so putting the name back on
+// the next line would name the file "Resume builder | ScoutSearch".
+// { once: true } stops listening after the first time.
+// (It's out here, not inside the page, because it changes the browser tab's
+// name, which belongs to the whole browser, not to React)
+function printAs(title) {
+    const oldTitle = document.title;
+    document.title = title;
+    window.addEventListener('afterprint', () => { document.title = oldTitle; }, { once: true });
+    window.print();
+}
+
 // True if every box in an entry is still empty (empty entries aren't printed)
 function isEmpty(entry) {
     return Object.entries(entry).every(([key, value]) => key === 'id' || String(value).trim() === '');
@@ -149,7 +195,10 @@ function TrashIcon() {
 
 // One box you type in, with its label above it.
 // props.id connects the label to the box (WCAG). props.bullets makes it a
-// bigger box for bullet points, with a hint under it
+// bigger box for bullet points, with a hint under it.
+// props.maxLength: the browser stops at that many letters (mostLetters in
+// resume-storage.js), since the backend won't save more. The short boxes'
+// limits are far more than anyone types, so only the bullet box's hint says it
 function Field(props) {
     const className = props.wide || props.bullets ? 'resume-field resume-field-wide' : 'resume-field';
     return (
@@ -157,15 +206,19 @@ function Field(props) {
             <label htmlFor={props.id} className="resume-label">{props.label}</label>
             {props.bullets ? (
                 <>
-                    {/* aria-describedby makes screen readers read the hint with the box (WCAG) */}
+                    {/* aria-describedby makes screen readers read the hint with the box (WCAG).
+                        toLocaleString writes 4000 as "4,000" */}
                     <textarea
                         id={props.id}
                         className="resume-input resume-textarea"
+                        maxLength={props.maxLength}
                         value={props.value}
                         onChange={(event) => props.onChange(event.target.value)}
                         aria-describedby={props.id + '-hint'}
                     />
-                    <p id={props.id + '-hint'} className="resume-hint">One bullet point per line.</p>
+                    <p id={props.id + '-hint'} className="resume-hint">
+                        One bullet point per line, up to {props.maxLength.toLocaleString('en-US')} letters.
+                    </p>
                 </>
             ) : (
                 <input
@@ -174,6 +227,7 @@ function Field(props) {
                     type={props.type || 'text'}
                     autoComplete={props.autoComplete || 'off'}
                     placeholder={props.placeholder}
+                    maxLength={props.maxLength}
                     value={props.value}
                     onChange={(event) => props.onChange(event.target.value)}
                 />
@@ -227,6 +281,7 @@ function EntryEditor(props) {
                         placeholder={field.placeholder}
                         wide={field.wide}
                         bullets={field.bullets}
+                        maxLength={mostLetters[section.key][field.key]}
                         value={entry[field.key]}
                         onChange={(value) => props.onChange(field.key, value)}
                     />
@@ -344,27 +399,71 @@ function ResumePaper(props) {
 // ResumeBuilder is the whole page. It puts the pieces above together and
 // keeps the resume, so the form and the preview always match.
 function ResumeBuilder() {
-    // The resume: what's saved in this browser, or the example the first time
-    const [resume, setResume] = useState(() => loadResume() || exampleResume);
+    // All your resumes ({ main, slots }, see resume-storage.js), as saved in
+    // this browser, or null if you don't have one yet (then the example shows)
+    const [resumes, setResumes] = useState(loadResumes);
+    // Which one you're editing: its id. It opens on your main one
+    const [openId, setOpenId] = useState(() => resumes?.main ?? null);
     // true while the made-up example is showing (it gets the "Example" tag)
-    const [showingExample, setShowingExample] = useState(() => loadResume() === null);
-    // Phones: which side is showing, "edit" or "preview"
-    const [view, setView] = useState('edit');
+    const showingExample = resumes === null;
+    // The one you're editing ({ id, name, resume }), or null with the example.
+    // If it's gone (deleted on another device), your main one opens instead
+    const open = resumes ? resumes.slots.find((slot) => slot.id === openId) ?? mainSlotOf(resumes) : null;
+    // What the form and the preview show
+    const resume = open ? open.resume : exampleResume;
+    // true if the one you're editing is your main one
+    const isMain = open !== null && open.id === resumes.main;
+    // true once the open one shouldn't change by itself anymore: you picked one
+    // (the menu, Copy, New), or the page already caught up with your account once.
+    // Until then, the builder opens your main one, even when your account (from
+    // another device) says a different one is main now. useRef: remembering it
+    // doesn't need the page to redraw
+    const pickedOne = useRef(false);
+    // Phones: which side is showing, "edit" or "preview". While the example
+    // shows, it starts on the preview, so phone users see what a finished
+    // resume looks like (the form side only explains the example)
+    const [view, setView] = useState(() => (resumes === null ? 'preview' : 'edit'));
+    // Your account's email, for "Start my resume"
+    const me = useCurrentUser();
     // The short message next to the buttons ("Removed Cashier.", ...)
     const [message, setMessage] = useState('');
     // true when the last save didn't work (the browser's storage is full or
     // turned off), so the page can warn you before you lose your changes
     const [saveFailed, setSaveFailed] = useState(false);
 
-    // If this resume is open in another tab and you type there, show those
+    // Keyboard users: after Move, Remove, or Add, the button they pressed can
+    // move or disappear, and the focus would jump back to the top of the page.
+    // focusNext holds the id of where the focus should go instead, and the
+    // useEffect below moves it there right after the page redraws (WCAG).
+    // (No list at the end of useEffect means it runs after every redraw.)
+    // It's up here, before the buttons' code that uses it
+    const focusNext = useRef('');
+    useEffect(() => {
+        if (focusNext.current) {
+            // "?." skips it if that id isn't on the page
+            document.getElementById(focusNext.current)?.focus();
+            focusNext.current = '';
+        }
+    });
+
+    // The one you were editing is gone (deleted in another tab or on another
+    // device): open your main one for real, and say so. Changing what's open
+    // while the page is being drawn is fine for a change like this one: React
+    // draws again right away, before anything shows. (No message the first
+    // time, when nothing was open yet.) It's below setMessage on purpose: a
+    // "const" can only be used after the line that makes it
+    // (mainSlotOf: always one of the slots, so this can't keep happening)
+    if (resumes !== null && !resumes.slots.some((slot) => slot.id === openId)) {
+        setOpenId(mainSlotOf(resumes).id);
+        if (openId !== null) setMessage('The resume you were editing was deleted in another tab or on another device. Now editing your main resume.');
+    }
+
+    // If the builder is open in another tab and you type there, show those
     // changes here too, so neither tab overwrites the other. (Runs once; the
     // "return" stops listening when you leave the page.) If the other tab
     // cleared everything, this one goes back to the example, like a first visit
     useEffect(() => {
-        const stopWatching = watchOtherTabs((saved) => {
-            setResume(saved || exampleResume);
-            setShowingExample(saved === null);
-        });
+        const stopWatching = watchOtherTabs((saved) => setResumes(saved));
         return stopWatching;
     }, []);
 
@@ -373,10 +472,15 @@ function ResumeBuilder() {
     // another device), show it. If you've typed here and it hasn't reached your
     // account yet, your typing wins instead, and nothing is replaced.
     // (Runs once; the "return" stops it when you leave the page)
+    // The builder opens on your main one: if your account says a different one
+    // is main now, that one opens. Only the first time, and only if you haven't
+    // picked one yet: after that, coming back to the tab never switches the
+    // one you're editing by itself
     useEffect(() => {
         return watchAccountResume((fromAccount) => {
-            setResume(fromAccount);
-            setShowingExample(false);
+            setResumes(fromAccount);
+            if (!pickedOne.current) setOpenId(mainSlotOf(fromAccount).id);
+            pickedOne.current = true;
         });
     }, []);
 
@@ -397,17 +501,23 @@ function ResumeBuilder() {
     // a box asks which one to keep. Nothing is lost until you pick: this
     // browser has this one, and your account has the other.
     // "Keep this device's version": save this one over the other
+    // (Either way the box goes away with the button you pressed, so the focus
+    // goes to the menu of your resumes, WCAG)
     function keepMine() {
-        keepThisResume(resume);
+        keepThisResume(resumes);
         setMessage("Keeping this device's version.");
+        focusNext.current = 'resume-picker';
     }
     // "Use the other version": show the other device's one instead
     function useOther() {
         const theirs = takeOtherResume();
         if (theirs) {
-            setResume(theirs);
-            setShowingExample(false);
+            setResumes(theirs);
+            // The one you had open isn't in the other version: open its main one
+            // (here, so the page doesn't say "deleted in another tab" instead)
+            if (!theirs.slots.some((slot) => slot.id === open.id)) setOpenId(mainSlotOf(theirs).id);
             setMessage("Switched to the version from your other device.");
+            focusNext.current = 'resume-picker';
         }
     }
     // When the other one was saved, like "Nov 15, 3:42 PM"
@@ -415,30 +525,138 @@ function ResumeBuilder() {
         ? new Date(sync.otherSavedAt).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
         : '';
 
-    // Keyboard users: after Move, Remove, or Add, the button they pressed can
-    // move or disappear, and the focus would jump back to the top of the page.
-    // focusNext holds the id of where the focus should go instead, and the
-    // useEffect below moves it there right after the page redraws (WCAG).
-    // (No list at the end of useEffect means it runs after every redraw)
-    const focusNext = useRef('');
-    useEffect(() => {
-        if (focusNext.current) {
-            // "?." skips it if that id isn't on the page
-            document.getElementById(focusNext.current)?.focus();
-            focusNext.current = '';
-        }
-    });
+    // Every change to your resumes goes through here: it redraws the page and
+    // saves all of them
+    function changeResumes(next) {
+        setResumes(next);
+        // saveResumes gives back false if it couldn't save ("!" flips it to true)
+        setSaveFailed(!saveResumes(next));
+    }
 
-    // Every change goes through here: it redraws the page and saves.
-    // (The example isn't saved until you change something, so it stays an example)
-    // It also sends what you changed to your profile, except for "Start from
-    // scratch" (copyToProfile: false): clearing your resume shouldn't clear your profile
+    // Every change to the resume you're editing goes through here.
+    // (The example never gets here: the form only shows after "Start my resume")
+    // If it's your main one, it also sends what you changed to your profile,
+    // except for "Start from scratch" (copyToProfile: false): clearing your
+    // resume shouldn't clear your profile. Your other resumes never change your
+    // profile: a restaurant resume with no coding skills shouldn't remove them
     function update(newResume, copyToProfile = true) {
-        if (copyToProfile) copyResumeToProfile(resume, newResume);
-        setResume(newResume);
-        // saveResume gives back false if it couldn't save ("!" flips it to true)
-        setSaveFailed(!saveResume(newResume));
-        setShowingExample(false);
+        // open.id tells it which resume the change is in, so changes from two
+        // different resumes are never compared with each other
+        if (copyToProfile && isMain) copyResumeToProfile(resume, newResume, open.id);
+        // .map copies the list, with this one changed
+        changeResumes({ ...resumes, slots: resumes.slots.map((slot) => (slot.id === open.id ? { ...slot, resume: newResume } : slot)) });
+    }
+
+    // ----- More than one resume -----
+
+    // The id for a new resume: one more than the biggest so far, so ids are
+    // mostly not used again (only after deleting the newest one). The ids can
+    // go up to 1000 (the backend's most); after that, the smallest one no
+    // resume has
+    function nextSlotId() {
+        const next = nextId(resumes.slots);
+        if (next <= 1000) return next;
+        let id = 1;
+        while (resumes.slots.some((slot) => slot.id === id)) id++;
+        return id;
+    }
+
+    // At most 5 (mostResumes): gives back true, and says so, if you're there
+    function atTheMost() {
+        if (resumes.slots.length < mostResumes) return false;
+        setMessage('You have ' + mostResumes + " resumes, the most you can have. Delete one to make another.");
+        return true;
+    }
+
+    // Opens another one of your resumes (the menu at the top). The focus stays
+    // on the menu, so nothing moves under you (WCAG)
+    function switchTo(id) {
+        const slot = resumes.slots.find((item) => item.id === id);
+        if (!slot) return;
+        pickedOne.current = true;
+        setOpenId(id);
+        setMessage('Now editing "' + nameOf(slot) + '".');
+    }
+
+    // "Copy this resume": a new one with everything in this one, to change
+    // for a different kind of job. The focus goes to its name box, so you can
+    // name it right away (WCAG)
+    function copyThisResume() {
+        if (atTheMost()) return;
+        const id = nextSlotId();
+        // .slice keeps the name to the most letters a name can have
+        const name = ('Copy of ' + nameOf(open)).slice(0, mostNameLetters);
+        // structuredClone: a full copy, so changing one never changes the other
+        changeResumes({ ...resumes, slots: [...resumes.slots, { id: id, name: name, resume: structuredClone(open.resume) }] });
+        pickedOne.current = true;
+        setOpenId(id);
+        setMessage('Made a copy called "' + name + '". You\'re editing the copy now.');
+        // Phones on Preview: switch to the form, so the name box can get the focus
+        setView('edit');
+        focusNext.current = 'resume-slot-name';
+    }
+
+    // "New blank resume": an empty one, but with your contact details (your
+    // name and email are the same on every resume)
+    function newBlankResume() {
+        if (atTheMost()) return;
+        const id = nextSlotId();
+        const fresh = { ...structuredClone(blankResume), contact: { ...open.resume.contact } };
+        changeResumes({ ...resumes, slots: [...resumes.slots, { id: id, name: '', resume: fresh }] });
+        pickedOne.current = true;
+        setOpenId(id);
+        setMessage("Started a new resume with your contact details. You're editing it now.");
+        setView('edit');
+        focusNext.current = 'resume-slot-name';
+    }
+
+    // The name box in "This resume" (only you see the name; it isn't printed)
+    function renameResume(name) {
+        changeResumes({ ...resumes, slots: resumes.slots.map((slot) => (slot.id === open.id ? { ...slot, name: name } : slot)) });
+    }
+
+    // "Make this my main resume": from now on, this is the one Best fit reads,
+    // and the one that matches My info. The button disappears, so the focus
+    // goes to the menu (WCAG)
+    function makeMain() {
+        changeResumes({ ...resumes, main: open.id });
+        setMessage('"' + nameOf(open) + '" is your main resume now. Best fit uses it, and changes to it update My info.');
+        focusNext.current = 'resume-picker';
+    }
+
+    // A Delete button in "Your resumes" deletes that one resume (after checking,
+    // since it can't be undone). Any of them can go, even your main one, as
+    // long as one is left: you always keep at least one (the backend checks
+    // that too). "Start from scratch" empties the last one instead.
+    //   - Your main one: the first of the others becomes your main one, and the
+    //     question says which, before anything is deleted
+    //   - The one you're editing: then your main one opens
+    function deleteResume(slot) {
+        if (resumes.slots.length < 2) return;
+        const name = nameOf(slot);
+        // .filter keeps every resume except this one
+        const rest = resumes.slots.filter((item) => item.id !== slot.id);
+        const wasMain = slot.id === resumes.main;
+        const wasOpen = slot.id === open.id;
+        // Your main one after this: the same one, or the first of the others
+        const newMain = wasMain ? rest[0] : mainSlotOf(resumes);
+        const question = wasMain
+            ? 'Delete "' + name + '"? It\'s your main resume, so "' + nameOf(newMain) + '" will be your main resume instead. This can\'t be undone.'
+            : 'Delete "' + name + '"? This can\'t be undone.';
+        if (!window.confirm(question)) return;
+        changeResumes({ ...resumes, main: newMain.id, slots: rest });
+        if (wasOpen) setOpenId(newMain.id);
+        // The message says everything that changed (role="status" reads it out, WCAG)
+        let said = 'Deleted "' + name + '".';
+        if (wasMain) said += ' "' + nameOf(newMain) + '" is your main resume now. Best fit uses it.';
+        if (wasOpen) said += ' Now editing "' + nameOf(newMain) + '".';
+        setMessage(said);
+        // Its Delete button is gone, so the focus goes to the Delete button that
+        // took its place (or the one above, if it was last). With just one
+        // resume left there are no Delete buttons, so it goes to the title (WCAG)
+        const place = resumes.slots.findIndex((item) => item.id === slot.id);
+        const nextOne = rest[place] ?? rest[place - 1];
+        focusNext.current = rest.length > 1 ? 'resume-delete-' + nextOne.id : 'resume-all-title';
     }
 
     // Changes one contact box. { ...a, [key]: value } copies "a" with one piece changed
@@ -454,9 +672,16 @@ function ResumeBuilder() {
         });
     }
 
-    // Adds an empty entry at the end of a section (sectionInfo is one of "sections")
+    // Adds an empty entry at the end of a section (sectionInfo is one of "sections").
+    // At most 30 in a section (mostEntries), the most the backend saves: past
+    // that, the message says so, and nothing is added
     function addEntry(sectionInfo) {
         const list = resume[sectionInfo.key];
+        if (list.length >= mostEntries) {
+            // "You can have at most 30 jobs."
+            setMessage('You can have at most ' + mostEntries + ' ' + sectionInfo.singular.toLowerCase() + 's. Remove one to add another.');
+            return;
+        }
         // A copy of the blank entry (blankResume, resume-storage.js) with a new id
         const empty = { ...blankResume[sectionInfo.key][0], id: nextId(list) };
         update({ ...resume, [sectionInfo.key]: [...list, empty] });
@@ -493,7 +718,12 @@ function ResumeBuilder() {
         update({ ...resume, skills: resume.skills.map((row) => (row.id === id ? { ...row, [key]: value } : row)) });
     }
 
+    // (At most 30 lines, like addEntry)
     function addSkill() {
+        if (resume.skills.length >= mostEntries) {
+            setMessage('You can have at most ' + mostEntries + ' skills lines. Remove one to add another.');
+            return;
+        }
         const newId = nextId(resume.skills);
         update({ ...resume, skills: [...resume.skills, { id: newId, label: '', items: '' }] });
         // The focus goes into the new line's first box, like addEntry
@@ -507,26 +737,43 @@ function ResumeBuilder() {
         focusNext.current = 'resume-skills-add';
     }
 
-    // "Start from scratch": an empty resume (after checking, since it can't be undone)
+    // "Start my resume" (only while the example shows): your own resume, with
+    // your profile's name, city, school, and skills already in it, filled in the
+    // same way the welcome guide does it (copyProfileToResume). That saves it,
+    // with only your own details. With none of those on your profile, it starts
+    // empty, and nothing is saved until you type, like any change.
+    // Then the form shows (phones switch to Edit), and the focus goes to the
+    // first box, Full name, so you can start typing right away (the button you
+    // pressed is gone) (WCAG)
+    async function startMyResume() {
+        setMessage('Starting your resume...');
+        // whose: read now, before waiting for the server. If you log out and
+        // someone else logs in meanwhile, your profile isn't put on their resume
+        const account = loggedInId();
+        const profile = await latestProfile(account);
+        // .catch: if it can't be filled in (no internet), you still get an empty one
+        if (profile) await copyProfileToResume(emptyProfile, profile, me.email, account).catch(() => {});
+        // What copyProfileToResume saved, or an empty one (not saved until you type)
+        const started = loadResumes() || setOf(blankResume);
+        setResumes(started);
+        setOpenId(started.main);
+        setView('edit');
+        setMessage('');
+        focusNext.current = 'contact-name';
+    }
+
+    // "Start from scratch": empties the resume you're editing (after checking,
+    // since it can't be undone). Its name, and your other resumes, stay
     function startOver() {
-        if (!window.confirm('Clear everything and start from scratch?')) return;
+        if (!window.confirm('Clear everything in "' + nameOf(open) + '" and start from scratch?')) return;
         update(blankResume, false);
         setMessage('Cleared. Start typing on the left.');
     }
 
     // "Download PDF": the browser's print window, where you pick "Save as PDF".
-    // The page's name becomes the file's name ("Jamie Rivera - Resume.pdf"),
-    // then goes back to normal after the window closes.
-    // "afterprint" is the browser saying the print window closed. On computers,
-    // window.print() waits for that anyway, but on phones it comes back right
-    // away, before the PDF is made, so putting the name back on the next line
-    // would name the file "Resume builder | ScoutSearch". { once: true } stops
-    // listening after the first time
+    // The file is named after you ("Jamie Rivera - Resume.pdf", see printAs)
     function download() {
-        const oldTitle = document.title;
-        document.title = (resume.contact.name.trim() || 'My') + ' - Resume';
-        window.addEventListener('afterprint', () => { document.title = oldTitle; }, { once: true });
-        window.print();
+        printAs((resume.contact.name.trim() || 'My') + ' - Resume');
     }
 
     return (
@@ -547,6 +794,36 @@ function ResumeBuilder() {
                             Fill in the form and your resume updates as you type. It saves to your account.
                             When it's ready, download it as a PDF.
                         </p>
+                        {/* Which of your resumes you're editing, and the two ways to make
+                            another. Not while the example shows (there's nothing of yours
+                            yet). It's in the top part, so printing leaves it out */}
+                        {!showingExample && (
+                            <div className="resume-picker">
+                                {/* The label is connected to the menu (WCAG) */}
+                                <label htmlFor="resume-picker" className="resume-label">Resume you're editing</label>
+                                <div className="resume-picker-row">
+                                    {/* Number(...): the menu gives back text ("2"), and the ids are numbers */}
+                                    <select
+                                        id="resume-picker"
+                                        className="resume-picker-select"
+                                        value={open.id}
+                                        onChange={(event) => switchTo(Number(event.target.value))}
+                                    >
+                                        {resumes.slots.map((slot) => (
+                                            <option key={slot.id} value={slot.id}>
+                                                {nameOf(slot)}{slot.id === resumes.main ? ' (main)' : ''}
+                                            </option>
+                                        ))}
+                                    </select>
+                                    <button type="button" className="resume-button" onClick={copyThisResume}>
+                                        Copy this resume
+                                    </button>
+                                    <button type="button" className="resume-button" onClick={newBlankResume}>
+                                        New blank resume
+                                    </button>
+                                </div>
+                            </div>
+                        )}
                         {/* Whether it's saved to your account (see syncMessage above).
                             role="status" makes screen readers read it when it changes (WCAG) */}
                         <p className="resume-sync" role="status">{syncMessage}</p>
@@ -556,8 +833,17 @@ function ResumeBuilder() {
                         {sync.state === 'clash' && (
                             <div className="resume-clash">
                                 <p role="alert">
-                                    Your resume was changed on another device ({otherSavedAt}) since this
-                                    device last saved it. Which version do you want to keep?
+                                    Your resumes were changed on another device ({otherSavedAt}) since this
+                                    device last saved them. Which version do you want to keep?
+                                    {/* What each version has: the one you keep replaces ALL of the
+                                        other one's resumes, so this says what you'd lose. It's inside
+                                        the alert, so screen readers read it with the question (WCAG) */}
+                                    {resumes && sync.otherNames.length > 0 && (
+                                        <span className="resume-clash-names">
+                                            This device: {resumes.slots.map(nameOf).join(', ')}.
+                                            The other device: {sync.otherNames.join(', ')}.
+                                        </span>
+                                    )}
                                 </p>
                                 <div className="resume-clash-actions">
                                     <button type="button" className="resume-button resume-button-main" onClick={keepMine}>
@@ -582,12 +868,24 @@ function ResumeBuilder() {
                     <div className="resume-head-actions">
                         {/* role="status" makes screen readers read the message when it changes (WCAG) */}
                         <p className="resume-status" role="status">{message}</p>
-                        <button type="button" className="resume-button" onClick={startOver}>
-                            Start from scratch
-                        </button>
-                        <button type="button" className="resume-button resume-button-main" onClick={download}>
-                            Download PDF
-                        </button>
+                        {/* While the example shows, there's nothing of yours to clear
+                            or download, so "Start my resume" is the one button. It's up
+                            here, not in the form's column, so phones (which open on
+                            Preview then) can see it too */}
+                        {showingExample ? (
+                            <button type="button" className="resume-button resume-button-main" onClick={startMyResume}>
+                                Start my resume
+                            </button>
+                        ) : (
+                            <>
+                                <button type="button" className="resume-button" onClick={startOver}>
+                                    Start from scratch
+                                </button>
+                                <button type="button" className="resume-button resume-button-main" onClick={download}>
+                                    Download PDF
+                                </button>
+                            </>
+                        )}
                     </div>
                 </header>
 
@@ -605,69 +903,168 @@ function ResumeBuilder() {
                 {/* data-view tells index.css which side to show on phones */}
                 <div className="resume-layout" data-view={view}>
                     {/* The form. Pressing Enter in a box shouldn't do anything, so
-                        it's not a <form> that would try to send itself */}
-                    <div className="resume-form">
-                        <section className="resume-section" aria-labelledby="resume-contact-title">
-                            <h2 id="resume-contact-title" className="resume-section-title">Contact</h2>
-                            <div className="resume-fields resume-entry">
-                                {contactFields.map((field) => (
-                                    <Field
-                                        key={field.key}
-                                        id={'contact-' + field.key}
-                                        label={field.label}
-                                        type={field.type}
-                                        autoComplete={field.autoComplete}
-                                        wide={field.wide}
-                                        value={resume.contact[field.key]}
-                                        onChange={(value) => changeContact(field.key, value)}
-                                    />
-                                ))}
-                            </div>
-                        </section>
-
-                        {/* Education, Projects, Experience: the same piece for each */}
-                        {sections.map((section) => (
-                            <section key={section.key} className="resume-section" aria-labelledby={'resume-' + section.key + '-title'}>
-                                <h2 id={'resume-' + section.key + '-title'} className="resume-section-title">{section.title}</h2>
-                                {resume[section.key].map((entry, index) => (
-                                    <EntryEditor
-                                        key={entry.id}
-                                        section={section}
-                                        entry={entry}
-                                        index={index}
-                                        count={resume[section.key].length}
-                                        onChange={(key, value) => changeEntry(section.key, entry.id, key, value)}
-                                        onMove={(direction) => moveEntry(section.key, index, direction)}
-                                        onRemove={() => removeEntry(section, entry)}
-                                    />
-                                ))}
-                                <button type="button" id={'resume-' + section.key + '-add'} className="resume-add-button" onClick={() => addEntry(section)}>
-                                    + Add {section.singular.toLowerCase()}
-                                </button>
+                        it's not a <form> that would try to send itself.
+                        While the example shows, this column only explains it: with
+                        no boxes, the example can't turn into your resume by accident */}
+                    {showingExample ? (
+                        <div className="resume-form">
+                            <section className="resume-section" aria-labelledby="resume-example-title">
+                                <h2 id="resume-example-title" className="resume-section-title">This is an example</h2>
+                                <p className="resume-example-note">
+                                    Jamie Rivera is made up, so you can see what a finished resume looks like.
+                                    None of it is saved, and none of it goes on your profile. Press "Start my
+                                    resume" at the top to begin yours, with your profile's details filled in.
+                                </p>
                             </section>
-                        ))}
+                        </div>
+                    ) : (
+                        <div className="resume-form">
+                            {/* Every resume you have, each with its own Delete button, so you
+                                can delete any one of them without opening it first.
+                                tabIndex={-1} lets the title take the focus after a delete
+                                (see deleteResume) */}
+                            <section className="resume-section" aria-labelledby="resume-all-title">
+                                <h2 id="resume-all-title" className="resume-section-title" tabIndex={-1}>Your resumes</h2>
+                                <ul className="resume-slot-list">
+                                    {resumes.slots.map((slot) => (
+                                        <li key={slot.id} className="resume-slot-row">
+                                            {/* {' '} puts a space before each tag, so screen
+                                                readers don't run the words together ("jobsMain") */}
+                                            <span className="resume-slot-name">
+                                                {nameOf(slot)}
+                                                {slot.id === resumes.main && <>{' '}<span className="resume-slot-tag">Main</span></>}
+                                                {slot.id === open.id && <>{' '}<span className="resume-slot-tag">Editing now</span></>}
+                                            </span>
+                                            {/* Only with 2 or more: you always keep one. The label says
+                                                which resume, since every row has a Delete button. It
+                                                starts with the word on the button, for voice control (WCAG) */}
+                                            {resumes.slots.length > 1 && (
+                                                <button
+                                                    type="button"
+                                                    id={'resume-delete-' + slot.id}
+                                                    className="resume-button"
+                                                    aria-label={'Delete ' + nameOf(slot)}
+                                                    onClick={() => deleteResume(slot)}
+                                                >
+                                                    Delete
+                                                </button>
+                                            )}
+                                        </li>
+                                    ))}
+                                </ul>
+                                {resumes.slots.length === 1 && (
+                                    <p className="resume-slot-note">
+                                        You always keep at least one resume. To empty this one, use "Start from scratch" at the top.
+                                    </p>
+                                )}
+                            </section>
 
-                        <section className="resume-section" aria-labelledby="resume-skills-title">
-                            <h2 id="resume-skills-title" className="resume-section-title">Skills</h2>
-                            {resume.skills.map((row, index) => (
-                                <div key={row.id} className="resume-entry">
-                                    <div className="resume-entry-head">
-                                        <h3 className="resume-entry-title">Skills line {index + 1}</h3>
-                                        <button type="button" className="resume-icon-button" aria-label={'Remove ' + (row.label.trim() || 'skills line ' + (index + 1))} onClick={() => removeSkill(row)}>
-                                            <TrashIcon />
-                                        </button>
-                                    </div>
-                                    <div className="resume-fields">
-                                        <Field id={'skill-' + row.id + '-label'} label="Kind (like Languages)" value={row.label} onChange={(value) => changeSkill(row.id, 'label', value)} />
-                                        <Field id={'skill-' + row.id + '-items'} label="Skills, with commas" value={row.items} onChange={(value) => changeSkill(row.id, 'items', value)} />
+                            {/* Which resume this is: its name, and whether it's your main one */}
+                            <section className="resume-section" aria-labelledby="resume-this-title">
+                                <h2 id="resume-this-title" className="resume-section-title">This resume</h2>
+                                <div className="resume-fields resume-entry">
+                                    <div className="resume-field resume-field-wide">
+                                        <label htmlFor="resume-slot-name" className="resume-label">Resume name (only you see it)</label>
+                                        {/* maxLength: the browser stops at the most letters a name can
+                                            have. aria-describedby reads the hint with the box (WCAG) */}
+                                        <input
+                                            id="resume-slot-name"
+                                            className="resume-input"
+                                            type="text"
+                                            autoComplete="off"
+                                            maxLength={mostNameLetters}
+                                            placeholder="Like Software jobs or Restaurant jobs"
+                                            value={open.name}
+                                            onChange={(event) => renameResume(event.target.value)}
+                                            aria-describedby="resume-slot-name-hint"
+                                        />
+                                        <p id="resume-slot-name-hint" className="resume-hint">Up to {mostNameLetters} letters. It isn't printed on your resume.</p>
                                     </div>
                                 </div>
+                                {isMain ? (
+                                    <p className="resume-main-note">
+                                        This is your main resume: it matches My info, and Best fit uses it.
+                                        {resumes.slots.length === 1 && ' To make one for a different kind of job, use "Copy this resume" or "New blank resume" at the top.'}
+                                    </p>
+                                ) : (
+                                    <>
+                                        <p className="resume-main-note">
+                                            Changes here stay on this resume and don't change My info. Best fit
+                                            uses your main resume, "{nameOf(mainSlotOf(resumes))}".
+                                        </p>
+                                        {/* (Deleting it is in "Your resumes" above) */}
+                                        <div className="resume-slot-actions">
+                                            <button type="button" className="resume-button" onClick={makeMain}>
+                                                Make this my main resume
+                                            </button>
+                                        </div>
+                                    </>
+                                )}
+                            </section>
+
+                            <section className="resume-section" aria-labelledby="resume-contact-title">
+                                <h2 id="resume-contact-title" className="resume-section-title">Contact</h2>
+                                <div className="resume-fields resume-entry">
+                                    {contactFields.map((field) => (
+                                        <Field
+                                            key={field.key}
+                                            id={'contact-' + field.key}
+                                            label={field.label}
+                                            type={field.type}
+                                            autoComplete={field.autoComplete}
+                                            wide={field.wide}
+                                            maxLength={mostLetters.contact[field.key]}
+                                            value={resume.contact[field.key]}
+                                            onChange={(value) => changeContact(field.key, value)}
+                                        />
+                                    ))}
+                                </div>
+                            </section>
+
+                            {/* Education, Projects, Experience: the same piece for each */}
+                            {sections.map((section) => (
+                                <section key={section.key} className="resume-section" aria-labelledby={'resume-' + section.key + '-title'}>
+                                    <h2 id={'resume-' + section.key + '-title'} className="resume-section-title">{section.title}</h2>
+                                    {resume[section.key].map((entry, index) => (
+                                        <EntryEditor
+                                            key={entry.id}
+                                            section={section}
+                                            entry={entry}
+                                            index={index}
+                                            count={resume[section.key].length}
+                                            onChange={(key, value) => changeEntry(section.key, entry.id, key, value)}
+                                            onMove={(direction) => moveEntry(section.key, index, direction)}
+                                            onRemove={() => removeEntry(section, entry)}
+                                        />
+                                    ))}
+                                    <button type="button" id={'resume-' + section.key + '-add'} className="resume-add-button" onClick={() => addEntry(section)}>
+                                        + Add {section.singular.toLowerCase()}
+                                    </button>
+                                </section>
                             ))}
-                            <button type="button" id="resume-skills-add" className="resume-add-button" onClick={addSkill}>
-                                + Add skills line
-                            </button>
-                        </section>
-                    </div>
+
+                            <section className="resume-section" aria-labelledby="resume-skills-title">
+                                <h2 id="resume-skills-title" className="resume-section-title">Skills</h2>
+                                {resume.skills.map((row, index) => (
+                                    <div key={row.id} className="resume-entry">
+                                        <div className="resume-entry-head">
+                                            <h3 className="resume-entry-title">Skills line {index + 1}</h3>
+                                            <button type="button" className="resume-icon-button" aria-label={'Remove ' + (row.label.trim() || 'skills line ' + (index + 1))} onClick={() => removeSkill(row)}>
+                                                <TrashIcon />
+                                            </button>
+                                        </div>
+                                        <div className="resume-fields">
+                                            <Field id={'skill-' + row.id + '-label'} label="Kind (like Languages)" maxLength={mostLetters.skills.label} value={row.label} onChange={(value) => changeSkill(row.id, 'label', value)} />
+                                            <Field id={'skill-' + row.id + '-items'} label="Skills, with commas" maxLength={mostLetters.skills.items} value={row.items} onChange={(value) => changeSkill(row.id, 'items', value)} />
+                                        </div>
+                                    </div>
+                                ))}
+                                <button type="button" id="resume-skills-add" className="resume-add-button" onClick={addSkill}>
+                                    + Add skills line
+                                </button>
+                            </section>
+                        </div>
+                    )}
 
                     {/* The preview, and the note about the template under it.
                         The note is on the website only: printing shows nothing

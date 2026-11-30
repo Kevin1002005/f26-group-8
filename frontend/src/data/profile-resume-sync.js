@@ -1,7 +1,7 @@
 // profile-resume-sync.js keeps the parts your profile and your resume share in
 // step, so you only type them once:
 //
-//   your profile (welcome guide, Edit profile)    your resume (Resume builder)
+//   your profile (welcome guide, My info)         your resume (Resume builder)
 //   name                                    <->   your name at the top
 //   city                                    <->   your location at the top
 //   school                                  <->   the first school under Education
@@ -19,7 +19,7 @@
 //     (A skill you remove IS removed from the other side: that's always on purpose.)
 //
 // Who calls what:
-//   copyProfileToResume   the welcome guide and Edit profile, after saving your profile
+//   copyProfileToResume   the welcome guide and My info, after saving your profile
 //   copyResumeToProfile   the Resume builder, on every change you make
 
 // Saving your profile, and reading the newest one (data/profile.js)
@@ -63,20 +63,23 @@ function classYearText(classYear) {
   return /^\d{4}$/.test(year) ? "Class of " + year : year;
 }
 
-// The most letters one Skills line can hold (backend/src/resumes.ts)
+// The most letters one Skills line can hold (backend/src/resume-set.ts)
 const mostLineLetters = 1000;
 
 // ---------- Profile -> resume ----------
 
 // before: your profile as it was saved before; after: what you just saved.
-// email: your account's email. Gives back a promise that's done when the
+// email: your account's email. account: whose resume (pages read it BEFORE
+// saving the profile and pass it in, so if you log out and someone else logs in
+// while it saves, your details don't go onto their resume).
+// Gives back a promise that's done when the
 // resume is updated (in this browser right away, your account a moment later).
 // Besides what you changed, it also fills in any of these boxes that are
 // still EMPTY on your resume, and starts your resume if you don't have one.
 // So an account whose profile was filled in before this file existed gets
 // its resume filled in the next time it saves (it never overwrites a box
 // that has something in it, unless you changed that part of your profile)
-export function copyProfileToResume(before, after, email) {
+export function copyProfileToResume(before, after, email, account = loggedInId()) {
   return updateResume((current) => {
     // No resume yet: compare with an empty profile, so everything you've
     // filled in counts as new. If there's nothing to put in it, don't make one
@@ -149,7 +152,7 @@ export function copyProfileToResume(before, after, email) {
 
     // Nothing different: don't save (null means "no change")
     return JSON.stringify(resume) === JSON.stringify(current) ? null : resume;
-  });
+  }, account);
 }
 
 // ---------- Resume -> profile ----------
@@ -157,19 +160,25 @@ export function copyProfileToResume(before, after, email) {
 // for 1.5 seconds and sends everything you changed in that time at once.
 
 // The resume before the first change that hasn't reached your profile yet,
-// the newest one, and whose they are
+// the newest one, whose they are, and which of their resumes (its id)
 let pendingBefore = null;
 let pendingAfter = null;
 let pendingAccount = null;
+let pendingResume = null;
 let typingTimer = null;
 
-// before: the resume before this change; after: the resume after it
-export function copyResumeToProfile(before, after) {
+// before: the resume before this change; after: the resume after it.
+// which: the id of the resume it's in (you can keep up to 5; only your main
+// one comes here). If a waiting change was in a DIFFERENT resume (you made
+// another one your main one before it was sent), the two are never compared:
+// a skill that's only on the old one would look "removed" and leave My info
+export function copyResumeToProfile(before, after, which = null) {
   const account = loggedInId();
-  if (pendingAccount !== account) pendingBefore = null;
+  if (pendingAccount !== account || pendingResume !== which) pendingBefore = null;
   if (pendingBefore === null) pendingBefore = before;
   pendingAfter = after;
   pendingAccount = account;
+  pendingResume = which;
   clearTimeout(typingTimer);
   typingTimer = setTimeout(sendResumeChanges, 1500);
 }
@@ -180,8 +189,12 @@ const firstSchool = (resume) => resume.education[0]?.school.trim() ?? "";
 async function sendResumeChanges() {
   const before = pendingBefore;
   const after = pendingAfter;
+  // whose changes these are, and which resume they're in (read now: the waits
+  // below can outlast a login, or you making another resume your main one)
+  const account = pendingAccount;
+  const which = pendingResume;
   // Nothing waiting, or someone else is logged in now: drop it
-  if (before === null || after === null || loggedInId() !== pendingAccount) {
+  if (before === null || after === null || loggedInId() !== account) {
     pendingBefore = null;
     return;
   }
@@ -202,7 +215,13 @@ async function sendResumeChanges() {
 
   // Your profile as it is now, with just those changes made.
   // .slice() cuts anything longer than the profile's boxes allow
-  const profile = await latestProfile();
+  const profile = await latestProfile(account);
+  // Logged out (or someone else logged in) while it asked: drop it. Your resume
+  // keeps the change; only this copy into your profile is skipped
+  if (loggedInId() !== account) {
+    pendingBefore = null;
+    return;
+  }
   if (profile === null) return; // not known (no internet): try again later
   const next = { ...profile };
   if (nameChanged) next.name = name.slice(0, most.name);
@@ -215,10 +234,12 @@ async function sendResumeChanges() {
   next.skills = skills;
 
   try {
-    await saveProfile(next);
+    // only to this account (if someone else is logged in by now, it isn't sent)
+    await saveProfile(next, false, account);
     // Sent. If you typed more while it was on its way, the next send starts
-    // from what this one sent
-    pendingBefore = pendingAfter === after ? null : after;
+    // from what this one sent. (If that typing was in a different resume, it
+    // already started from its own "before": leave it)
+    if (pendingResume === which) pendingBefore = pendingAfter === after ? null : after;
   } catch {
     // Couldn't save (no internet): keep it, and try again when you're back
     // online or change something else

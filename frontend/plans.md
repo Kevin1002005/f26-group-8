@@ -121,7 +121,7 @@ Shared contract (frontend <-> backend), proposed. Change it here first, then in 
     GET    /api/jobs/:id/applications        (owner, staff)      -> { applications: [...] }
     GET    /api/events                       (anyone)            -> { events: [Event] }
     POST   /api/events                       (staff, employer)   -> 201 { event }
-    GET    /api/resumes/me   PUT /api/resumes/me   (student)    -> { resume: Resume }
+    GET    /api/resumes/me   PUT /api/resumes/me   (student)    -> { resume: Resume } (data: one resume, or a set of up to 5)
     POST   /api/scoutcoach/suggest           (student, after D3) -> { suggestions: [...] }
 
     Already called by Messages.jsx (added 2026-11-14; no backend task owns these yet, see B13):
@@ -145,6 +145,8 @@ Shared contract (frontend <-> backend), proposed. Change it here first, then in 
                    null otherwise) and created_at. The API never sends student_id back.
     Event        { id, title, host, starts_at, ends_at, location, online_url, description, created_by }
     Resume       { student_id, data: { contact, education[], experience[], projects[], skills[] }, updated_at }
+                 Since 2026-11-29 data can also be a set of up to 5: { main, slots: [{ id, name, resume }] }
+                 (backend/src/resume-set.ts). Best fit reads the main one; the old shape still works.
     Conversation { id (the other person's profile id), name, initials, headline, unread: boolean,
                    messages: [Message] (oldest first) }
     Message      { id, from: 'me' | 'them', text, created_at }

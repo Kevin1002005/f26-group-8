@@ -41,7 +41,7 @@ create table if not exists public.jobs (
   -- new columns for JB1a
   -- (if you add a source here, also add it to step 4 below, which updates the existing table)
   source        text not null check (source in ('employer', 'greenhouse', 'lever', 'usajobs', 'adzuna', 'jsearch', 'simplify', 'ashby', 'smartrecruiters', 'workable',
-    'nsf', 'precollege', 'vanshb03', 'co0oper', 'speedyapply')),
+    'nsf', 'precollege', 'vanshb03', 'co0oper', 'speedyapply', 'web')),
   external_id   text,         -- the job's id on the outside site. null for employer jobs
   -- defaults to 'pending' so a job is hidden unless something deliberately opens it
   status        text not null default 'pending' check (status in ('pending', 'open', 'closed')),
@@ -83,7 +83,7 @@ alter table public.jobs add constraint jobs_apply_url_is_web_link
 
 -- 4. the list of allowed sources (with 'jsearch' added, then on 2026-11-16 'simplify', 'ashby',
 -- 'smartrecruiters', and 'workable', then on 2026-11-17 'nsf', 'precollege', 'vanshb03', 'co0oper',
--- and 'speedyapply').
+-- and 'speedyapply', and later that day 'web': jobs found with "Search the web" on Opportunities).
 -- the table already exists, so the new list inside "create table" above isn't applied to it
 -- (see the note at the top). This replaces the old rule on the existing table.
 -- jobs_source_check is the name Postgres gave the "check (source in ...)" rule above
@@ -91,7 +91,7 @@ alter table public.jobs add constraint jobs_apply_url_is_web_link
 alter table public.jobs drop constraint if exists jobs_source_check;
 alter table public.jobs add constraint jobs_source_check
   check (source in ('employer', 'greenhouse', 'lever', 'usajobs', 'adzuna', 'jsearch', 'simplify', 'ashby', 'smartrecruiters', 'workable',
-  'nsf', 'precollege', 'vanshb03', 'co0oper', 'speedyapply'));
+  'nsf', 'precollege', 'vanshb03', 'co0oper', 'speedyapply', 'web'));
 
 
 -- 5. only jobs for high schoolers and college undergrads.
@@ -150,3 +150,49 @@ create index if not exists jobs_waiting_for_ai_tags on public.jobs (posted_at de
 -- 9. Added 2026-11-17 (optional, for speed): the open jobs in the order Opportunities and the
 -- public job list show them, so the database doesn't re-sort every open job for each page
 create index if not exists jobs_open_newest on public.jobs (posted_at desc nulls last, created_at desc, id) where status = 'open';
+
+-- 10. Added 2026-11-28: what the AI read about each post's requirements (backend/src/ai-tags.ts,
+-- checked against the post's own words in post-reading.ts). Run this BEFORE the code that uses it
+-- goes live (until then, tagging saves majors and skills only, and Opportunities works as before).
+-- ai_years        the fewest years of work experience the post asks for. 0 = it says none is
+--                 needed. null = it doesn't say (and a job that doesn't say is never hidden)
+-- ai_years_quote  the post's own words that say it ("2+ years of experience with SQL")
+-- ai_must_skills  the skills the post says are REQUIRED (at most 5)
+-- ai_version      what tagging asked when this job was tagged (ai-tags.ts AI_TAGS_VERSION). Jobs
+--                 with an older number are read again a few at a time. 0 = never, or the post changed
+alter table public.jobs add column if not exists ai_years smallint;
+alter table public.jobs add column if not exists ai_years_quote text;
+alter table public.jobs add column if not exists ai_must_skills text[] not null default '{}';
+alter table public.jobs add column if not exists ai_version smallint not null default 0;
+-- the same limits the code keeps, so nothing else can save odd values
+-- ("drop ... if exists" first, so this step can be run again without an error)
+alter table public.jobs drop constraint if exists jobs_ai_years_range;
+alter table public.jobs add constraint jobs_ai_years_range check (ai_years is null or ai_years between 0 and 15);
+alter table public.jobs drop constraint if exists jobs_ai_years_quote_length;
+alter table public.jobs add constraint jobs_ai_years_quote_length check (ai_years_quote is null or char_length(ai_years_quote) <= 300);
+alter table public.jobs drop constraint if exists jobs_ai_must_skills_count;
+alter table public.jobs add constraint jobs_ai_must_skills_count check (cardinality(ai_must_skills) <= 5);
+-- When a job's post really changes (a new title, company, description, or requirements), what the
+-- AI read about it is out of date: it's forgotten, and the job is read again. A save that only
+-- marks it as seen again ("last_seen_at", every import) changes none of those, so it's never read
+-- again just for being imported. ("is distinct from" is "not equal", treating empty the same way)
+-- set search_path = '': the function only uses names written in full (public.), so nobody can
+-- slip in a look-alike table (the same as roles.sql)
+create or replace function public.jobs_forget_ai_reading_when_post_changes()
+returns trigger language plpgsql set search_path = '' as $$
+begin
+  if (new.title, new.organization, new.description, new.requirements)
+     is distinct from (old.title, old.organization, old.description, old.requirements) then
+    new.ai_version := 0;
+    new.ai_years := null;
+    new.ai_years_quote := null;
+    new.ai_must_skills := '{}';
+  end if;
+  return new;
+end;
+$$;
+drop trigger if exists jobs_forget_ai_reading_when_post_changes on public.jobs;
+create trigger jobs_forget_ai_reading_when_post_changes before update on public.jobs
+  for each row execute function public.jobs_forget_ai_reading_when_post_changes();
+-- the jobs waiting to be read again, newest first, found quickly
+create index if not exists jobs_waiting_to_be_read_again on public.jobs (posted_at desc) where status = 'open' and ai_tagged_at is not null and ai_version < 2;

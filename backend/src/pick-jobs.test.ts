@@ -146,3 +146,90 @@ test('"constructor" and other built-in names never crash a search', () => {
     assert.doesNotThrow(() => pick(list, odd, f));
   }
 });
+
+test('short forms like "CS" and "Econ" count as the major on the list', () => {
+  assert.equal(studentFrom({ major: 'CS' }, null).major, 'Computer Science');
+  assert.equal(studentFrom({ major: 'C.S.' }, null).major, 'Computer Science');
+  assert.equal(studentFrom({ major: 'econ' }, null).major, 'Economics');
+  // so "For your major" finds the CS jobs, and not the finance ones
+  const cs = studentFrom({ major: 'CS' }, null);
+  assert.deepEqual(titles(pick(jobs, cs, picks({ major: 'only' }))), ['Software Engineer Intern @ Worcester, MA']);
+});
+
+test('a typed-in major with no words to look for leaves the major filter nothing to match', () => {
+  // two letters we don't know, or only common words: the route (jobs.ts) skips &major= for these
+  // and sends major_ignored, instead of a 400 that left Opportunities empty
+  for (const major of ['QX', 'General Studies', 'Other']) {
+    assert.deepEqual(studentFrom({ major }, null).majorWords, [], major);
+  }
+});
+
+test('high school or college: the choice on the profile wins over the guess from the school name', () => {
+  // the guess: only a school name with "high school" in it counts as high school
+  assert.equal(studentFrom({ school: 'Boston Latin School' }, null).level, 'college');
+  assert.equal(studentFrom({ school: 'Revere High School' }, null).level, 'high-school');
+  // once they pick, the pick is used
+  assert.equal(studentFrom({ school: 'Boston Latin School', level: 'high-school' }, null).level, 'high-school');
+  assert.equal(studentFrom({ school: 'Revere High School', level: 'college' }, null).level, 'college');
+  // anything else is ignored, and the guess is used
+  assert.equal(studentFrom({ school: 'Revere High School', level: 'grad-school' }, null).level, 'high-school');
+});
+
+test('addedSince (new since your last visit, #23): only jobs ScoutSearch saved after that time, with the other filters too', () => {
+  const lastVisit = Date.parse('2026-11-22T12:00:00Z');
+  const list = [
+    job('Finance Intern', 'Worcester, MA', [], { created_at: '2026-11-21T09:00:00Z' }),   // before the visit
+    job('Audit Intern', 'Worcester, MA', [], { created_at: '2026-11-23T09:00:00Z', posted_at: '2026-10-01T00:00:00Z' }), // new here, posted long ago
+    job('Tax Intern', 'Worcester, MA', [], { created_at: '2026-11-22T12:00:01Z' }),       // a second after
+    job('Software Engineer Intern', 'Worcester, MA', ['Computer Science'], { created_at: '2026-11-24T09:00:00Z' }), // new, not finance
+    job('Accounting Intern', 'Worcester, MA', [], { created_at: null }),                  // no time: not counted as new
+  ];
+  const picked = pick(list, finance, picks({ addedSince: lastVisit, major: 'only' }));
+  assert.deepEqual(picked.jobs.map((j) => j.title), ['Audit Intern', 'Tax Intern']);
+  assert.equal(picked.total, 2);
+  // without it, every job that fits shows
+  assert.equal(pick(list, finance, picks({ major: 'only' })).total, 4);
+  // the slow way (no word index) gives the same answer
+  assert.deepEqual(pick(list, finance, picks({ addedSince: lastVisit, major: 'only' }), false).jobs.map((j) => j.title), ['Audit Intern', 'Tax Intern']);
+});
+
+test('&experience=hide leaves out jobs whose post asks for years of experience, and counts them', () => {
+  const list = [
+    job('Needs Two Years Intern', 'Worcester, MA', [], { ai_years: 2 }),
+    job('No Experience Intern', 'Worcester, MA', [], { ai_years: 0 }),
+    job('Doesn\'t Say Intern', 'Worcester, MA', [], { ai_years: null }),
+  ];
+  const student = studentFrom({ city: 'Worcester, MA' }, null);
+  const all = pick(list, student, picks({}));
+  assert.deepEqual([all.total, all.hiddenForExperience], [3, 0]);
+  const hidden = pick(list, student, picks({ experience: 'hide' }));
+  // only the one that asks for 1 or more years goes; "doesn't say" always stays
+  assert.deepEqual(hidden.jobs.map((j) => j.title).sort(), ['Doesn\'t Say Intern', 'No Experience Intern']);
+  assert.equal(hidden.hiddenForExperience, 1);
+  // the same without the word index
+  assert.deepEqual(pick(list, student, picks({ experience: 'hide' }), false), hidden);
+});
+
+test('high schoolers\' filters: free or paid only, near me or online, and my grade', () => {
+  const list = [
+    job('Free Program', 'Worcester, MA', [], { level: 'high-school', type: 'program', pay_text: 'Free · a stipend', description: 'For grades 9-12.' }),
+    job('Costly Program', 'Worcester, MA', [], { level: 'high-school', type: 'program', pay_text: 'Costs $5,793', description: 'For grades 9-12.' }),
+    job('Seniors Program', 'Worcester, MA', [], { level: 'high-school', type: 'program', description: 'Open to 12th graders.' }),
+    job('Boston Internship', 'Boston, MA', [], { level: 'both' }),
+    job('Online Research', null, [], { level: 'both', type: 'research' }),
+  ];
+  const teen = studentFrom({ level: 'high-school', classYear: '10th grade', city: 'Worcester, MA' }, null);
+  const names = (f: Partial<Picks>) => pick(list, teen, picks({ level: 'high-school', ...f })).jobs.map((j) => j.title).sort();
+  // free or paid only: the one that costs money goes (the ones that don't say stay)
+  assert.ok(!names({ cost: 'free-or-paid' }).includes('Costly Program'));
+  assert.equal(names({ cost: 'free-or-paid' }).length, 4);
+  // near me or online: Boston (about 39 miles) goes, the remote one stays
+  const home = findPlace('Worcester, MA');
+  assert.deepEqual(names({ nearMe: { home: home?.kind === 'city' ? home.place : null, within: 25 } }),
+    ['Costly Program', 'Free Program', 'Online Research', 'Seniors Program']);
+  // ...and with no city on their profile, only remote ones
+  assert.deepEqual(names({ nearMe: { home: null, within: 25 } }), ['Online Research']);
+  // my grade (10th): the program for 12th graders goes; posts that don't say a grade stay
+  assert.deepEqual(names({ grade: 10 }), ['Boston Internship', 'Costly Program', 'Free Program', 'Online Research']);
+  assert.equal(teen.grade, 10);
+});

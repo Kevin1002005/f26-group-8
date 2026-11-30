@@ -1,6 +1,7 @@
 // tracker.js remembers which jobs are on the Application tracker, and in
-// which column. Discovery and the Feed add jobs to it (Save, Apply), and the
-// Application tracker page shows them, moves them, and keeps their notes.
+// which column. Discovery adds jobs to it (Save, and "Yes, I sent it" after
+// Apply), and the Application tracker page shows them, moves them, keeps their
+// notes, and adds jobs typed in from other sites.
 //
 // The list is saved with your ACCOUNT (the backend's /api/applications,
 // plans.md Task F12), so it follows you to any device. This browser keeps a
@@ -17,7 +18,9 @@
 // link is the posting's web address, statusDetail a short line like "Interview Dec 3",
 // and appliedOn the day you applied (set when the card moves to Submitted).
 // "id" is one of:
-//   a number   a made-up example job in opportunities.js (the Feed's posts)
+//   a number   a made-up example job, saved from the old Feed's example posts
+//              (the Feed is gone, so nothing adds new ones; the saved title,
+//              company, and deadline still show it)
 //   a uuid     a real job from Opportunities (its id in the jobs table), or,
 //              with custom: true, a job typed in from another site (the
 //              server's id for that row)
@@ -30,9 +33,9 @@ import { useEffect, useSyncExternalStore } from "react";
 import { api, canRetry } from "../api.js";
 // accountKey and readAccountItem keep each account's list apart on a shared
 // computer (login-status.js). loggedInId says whose list it is right now
-import { accountKey, loggedInId, readAccountItem, useLoggedInId } from "../login-status.js";
-// The made-up example jobs, and the "GL" initials for a company's square logo
-import { initialsOf, opportunities } from "./opportunities.js";
+import { accountKey, forgetAccountCopies, loggedInId, readAccountItem, useLoggedInId } from "../login-status.js";
+// The "GL" initials for a company's square logo
+import { initialsOf } from "./opportunities.js";
 
 // The names things are saved under in the browser (plus the account's id)
 const listName = "scoutsearch-applications"; // the list itself
@@ -87,7 +90,8 @@ function cleanList(list) {
 }
 
 // The outbox: this device's changes the account doesn't have yet, oldest first:
-//   { key, type: "add", id, stage, details }   put a job on the tracker
+//   { key, type: "add", id, stage, details }   put a job on the tracker (with
+//                                              prep: a prep list line, see addToPrepList)
 //   { key, type: "move", id, stage, appliedOn? }  move it to another column
 //   { key, type: "notes", id, notes }          change its notes
 //   { key, type: "details", id, details }      change its link, status, or date applied
@@ -180,11 +184,10 @@ window.addEventListener("storage", (event) => {
 // then goes in the outbox, and the outbox is sent to the account.
 
 // The job behind one item, with what the tracker shows (title, organization,
-// deadline, initials), or null if there's none: an example job comes from
-// opportunities.js, any other from the details saved with it
+// deadline, initials), from the details saved with it, or null if there's
+// none. (An old example job used to come from opportunities.js; your account
+// saved its title, company, and deadline too, so those are used now)
 export function trackerJob(item) {
-  const example = opportunities.find((job) => job.id === item.id);
-  if (example) return example;
   if (typeof item.title !== "string") return null;
   return {
     id: item.id,
@@ -231,13 +234,14 @@ function changeItem(id, fields, change) {
   if (account) queueChange(account, { ...change, id: id });
 }
 
-// Save (Discovery, Feed): the job goes in "Saved". details is what the tracker
+// Save (Discovery): the job goes in "Saved". details is what the tracker
 // shows for a real job: { title, organization, deadline, initials, link }
 export function addToTracker(id, details = {}) {
   addItem({ ...details, id: id, stage: "saved" });
 }
 
-// Apply (Discovery's pop-up): the job goes in "Submitted", dated today, whether it
+// "Yes, I sent it" (Discovery's pop-up asks after Apply opens the posting; opening
+// it alone doesn't call this): the job goes in "Submitted", dated today, whether it
 // was on the tracker already or not. "mustBe": if the account had it in another
 // column (saved on another device, before that list arrived here), it's moved too
 export function markApplied(id, details = {}) {
@@ -287,6 +291,60 @@ export function saveTrackerNotes(id, notes) {
   changeItem(id, { notes: notes }, { type: "notes", notes: notes });
 }
 
+// ---------- The prep list (plan item #22) ----------
+// "Add to my prep list" sits under each "Not yet" thing in a job's "Can I apply?"
+// checklist on Opportunities (Discovery.jsx). It writes that thing into the
+// job's notes as one line, like "To prepare: SQL", and puts the job in the
+// Preparing column, so the tracker shows what to work on before applying.
+
+// The line a step becomes in the notes. Always ONE line: some posts' requirements
+// are whole paragraphs with line breaks (USAJOBS sends one of up to 1,000
+// letters), and a step that went over several lines could never be found again
+// (see isOnPrepList), so every run of spaces and line breaks becomes one space
+export function prepLine(step) {
+  return "To prepare: " + String(step).replace(/\s+/g, " ").trim();
+}
+
+// true if this step's line is in these notes already (one line each). Spaces at
+// the ends of a line don't count, so a line edited by hand on the tracker (with a
+// space typed at the end) is still found
+export function isOnPrepList(notes, step) {
+  const line = prepLine(step);
+  return typeof notes === "string" && notes.split("\n").some((each) => each.trim() === line);
+}
+
+// The most letters a job's notes can have (the backend refuses more:
+// readText(body.notes, 5000) in backend/src/applications.ts)
+const mostNoteLetters = 5000;
+
+// Adds one step to a job's prep list. id and details are the same as Save's
+// (addToTracker): details is { title, organization, deadline, initials, link }.
+// - not on the tracker yet: it goes in Preparing, with the step in its notes
+// - in Saved: it moves to Preparing, and the step is added to its notes
+// - in Preparing: the step is added to its notes
+// - in Submitted: it stays there (you've applied already), and the step is added
+// Gives back what happened: { result: "added" | "already" | "full", stage }.
+// "full" means the notes would be longer than the backend keeps, so nothing changed
+export function addToPrepList(id, details, step) {
+  const line = prepLine(step);
+  const item = currentItems().find((each) => each.id === id);
+  if (!item) {
+    // prep: the account may have this job already (saved on another device since
+    // this one last heard from it). Then the server keeps its row as it was, so
+    // sendChange adds the line to that row's notes afterward (see there)
+    addItem({ ...details, id: id, stage: "preparing", notes: line }, { prep: line });
+    return { result: "added", stage: "preparing" };
+  }
+  const notes = item.notes ?? "";
+  if (isOnPrepList(notes, step)) return { result: "already", stage: item.stage };
+  // a new line under the notes that are there (or the first line, if there are none)
+  const newNotes = notes.trim() === "" ? line : notes.replace(/\s+$/, "") + "\n" + line;
+  if (newNotes.length > mostNoteLetters) return { result: "full", stage: item.stage };
+  if (item.stage === "saved") moveOnTracker(id, "preparing");
+  saveTrackerNotes(id, newNotes);
+  return { result: "added", stage: item.stage === "saved" ? "preparing" : item.stage };
+}
+
 // The card's details: { link, statusDetail, appliedOn } (the Details form on the
 // tracker). Empty ones are saved as nothing
 export function saveTrackerDetails(id, details) {
@@ -311,13 +369,14 @@ async function sendChange(account, change) {
 
   if (change.type === "add") {
     // A real job: the backend copies its title from the jobs table itself (it
-    // never takes the browser's word for it). An example or a typed-in job: its
-    // words are sent (an example's from opportunities.js)
+    // never takes the browser's word for it). An old example or a typed-in job:
+    // its saved words are sent (an example only comes back this way, with Undo
+    // after Remove, and it carries its title and company along)
     const details = change.details ?? {};
     const words = (job) => ({ title: job.title, organization: job.organization ?? "", deadline: job.deadline ?? null });
     let body;
     if (typeof change.id === "number") {
-      body = { example_id: change.id, ...words(opportunities.find((job) => job.id === change.id) ?? details) };
+      body = { example_id: change.id, ...words(details) };
     } else if (details.custom) {
       body = { id: change.id, ...words(details) };
     } else {
@@ -335,6 +394,17 @@ async function sendChange(account, change) {
     // wins (your other device chose it), but Apply means "it's submitted"
     if (change.mustBe && application.status !== change.stage) {
       await send("/applications/" + application.id, "PATCH", { status: change.stage, applied_on: details.appliedOn ?? null });
+    }
+    // "Add to my prep list" on a job the account had already (saved on another
+    // device): the server gave back that row as it was, without the prep line.
+    // Add the line to its notes now (if it still fits), and move it from Saved
+    // to Preparing, the same as if this device had known about it
+    const oldNotes = application.notes ?? "";
+    if (change.prep && !oldNotes.split("\n").some((each) => each.trim() === change.prep)) {
+      const newNotes = oldNotes.trim() === "" ? change.prep : oldNotes.replace(/\s+$/, "") + "\n" + change.prep;
+      if (newNotes.length <= mostNoteLetters) {
+        await send("/applications/" + application.id, "PATCH", { notes: newNotes, ...(application.status === "saved" ? { status: "preparing" } : {}) });
+      }
     }
     return;
   }
@@ -419,6 +489,16 @@ function withOutbox(items, outbox) {
   return list;
 }
 
+// The account logged out (or someone else logged in) while a sync was waiting
+// for the server. Log out kept this browser's tracker only if changes hadn't
+// reached the account yet; the ones that just got there may have been the last,
+// so delete what isn't needed anymore (an outbox that still has changes stays,
+// to be sent the next time they log in here). Then stop: "done"
+function loggedOutMeanwhile(account) {
+  forgetAccountCopies(account, { keepUnsent: true });
+  return "done";
+}
+
 // One round of syncing. Gives back "done", "offline" (try again later), or
 // "more" (changes were made meanwhile: go again right away)
 async function syncOnce(account) {
@@ -435,7 +515,9 @@ async function syncOnce(account) {
 
   // 2. Send the outbox. If the server can't be reached, stop here: this device
   //    keeps showing its own list
-  if (!(await sendOutbox(account))) {
+  const sent = await sendOutbox(account);
+  if (loggedInId() !== account) return loggedOutMeanwhile(account);
+  if (!sent) {
     setStatus(account, { state: "offline" });
     return "offline";
   }
@@ -453,6 +535,9 @@ async function syncOnce(account) {
     setStatus(account, { problem: "Your account's list couldn't be loaded: " + error.message });
     return "done";
   }
+  // Logged out (or someone else logged in) while the list was on its way:
+  // writing it here would put your list back in this browser after Log out
+  if (loggedInId() !== account) return loggedOutMeanwhile(account);
   const rows = Array.isArray(answer.applications) ? answer.applications : [];
   writeSaved(serverIdsName, account, Object.fromEntries(rows.map((row) => [itemFromRow(row).id, row.id])));
   // Changes made while the list was on its way: show them on top, send them next

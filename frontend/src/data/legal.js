@@ -11,9 +11,14 @@
 
 export const legal = {
   // Bump this (to today's date) whenever a policy really changes
-  policyVersion: "2026-11-16",
+  // (2026-11-17: "Search the web" on Opportunities sends the search words to Google's Gemini)
+  // (2026-11-22: the Feed, Network, Messages, and public profiles were taken out, and the
+  // Feed's posts, comments, likes, and follows deleted)
+  // (2026-11-29: back to everyone 13 and older, with no age check: the 18+ check from
+  // 2026-11-28 was taken out. And "resumes": you can keep up to 5)
+  policyVersion: "2026-11-29",
   // The day the policies take effect, like "November 20, 2026"
-  effectiveDate: "November 16, 2026",
+  effectiveDate: "November 29, 2026",
   // Who runs ScoutSearch and is responsible for the data: a person, a student team, or an
   // organization (for example, whether it's Oasis @ Northeastern or the team members)
   operator: "the ScoutSearch team, a student team formed in Oasis at Northeastern University",
@@ -32,7 +37,7 @@ export const legal = {
 export const services = [
   {
     name: "Supabase",
-    what: "Accounts and logins (email, a scrambled \"hash\" of your password, and your name and picture if you use Google), and the database with your Application tracker, resume, profile, and Feed posts.",
+    what: "Accounts and logins (email, a scrambled \"hash\" of your password, and your name and picture if you use Google), and the database with your Application tracker, resumes, and profile.",
     region: "the United States (US East, North Virginia)", // Supabase -> Project Settings -> General -> Region
     link: "https://supabase.com/privacy",
   },
@@ -54,6 +59,16 @@ export const services = [
     region: "Google's servers worldwide",
     link: "https://policies.google.com/privacy",
   },
+  {
+    // backend/src/web-search.ts: only the search words are sent, on the free Gemini key
+    name: "Google (Gemini AI)",
+    what: "Only if you press \"Search the web\" on Opportunities: the words in the search bar, so it can look for matching postings. Not your profile, resume, name, or email. On the free Gemini service we use, Google may use those words to improve its products, and its reviewers may read them.",
+    region: "Google's servers worldwide",
+    link: "https://ai.google.dev/gemini-api/terms",
+    // the page above is the Gemini API's terms (they say how Google uses what's sent on the free
+    // service), not a privacy policy, so the link says that instead of "...'s privacy policy"
+    linkText: "Gemini API terms, which say how Google uses what's sent",
+  },
 ];
 
 // Everything the site saves in your browser, described by what it does (the public Cookie
@@ -62,9 +77,11 @@ export const services = [
 // sent anywhere by itself. Each is needed for something you asked the site to do.
 // For the team, the real items behind each row (checked 2026-11-16):
 //   login            Supabase's session and its one-time login code; scoutsearch-logged-in
-//   profile, tracker, resume  scoutsearch-profile:<id>, scoutsearch-applications(-outbox, -server-ids):<id>,
-//                    scoutsearch-resume(-unsent, -base):<id>
-//   settings         scoutsearch-settings, scoutsearch-theme, scoutsearch-hidden-companies:<id>
+//   profile, tracker, resumes  scoutsearch-profile:<id>, scoutsearch-applications(-outbox, -server-ids):<id>,
+//                    scoutsearch-resumes(-unsent, -base):<id> (before 2026-11-29: scoutsearch-resume, moved over once)
+//   settings         scoutsearch-settings, scoutsearch-theme
+//   hidden companies scoutsearch-hidden-companies:<id> (cleared at Log out, like the copies above:
+//                    forgetAccountCopies in login-status.js removes every scoutsearch-...:<id>)
 //   logo             logo-intro-played (sessionStorage)
 // If the site starts saving something new, add it to a row here (or a new row).
 //   category   "Strictly necessary" (logging in) or "Functional" (a feature you use)
@@ -82,7 +99,7 @@ export const browserStorage = [
     lasts: "Until that login finishes.",
   },
   {
-    name: "Copies of your profile, tracker, and resume",
+    name: "Copies of your profile, tracker, and resumes",
     category: "Functional",
     purpose: "So they open right away and keep working offline, plus any changes not sent to your account yet. Kept separately for each account, so on a shared computer the next person can't see yours.",
     lasts: "Until you log out, delete your account, or clear this site's data. Your account keeps them, so they come back when you log in again. (Changes made offline that haven't reached your account yet stay until they're sent, the next time you log in here.)",
@@ -90,8 +107,14 @@ export const browserStorage = [
   {
     name: "Your settings",
     category: "Functional",
-    purpose: "Your choices on the Settings page (colors, light or dark, text size, accessibility, profile privacy), and the companies you hide on Opportunities.",
+    purpose: "Your choices on the Settings page (colors, light or dark, text size, accessibility).",
     lasts: "Until you change them or clear this site's data.",
+  },
+  {
+    name: "Companies you hide",
+    category: "Functional",
+    purpose: "The companies you hide on Opportunities, so their jobs stay out of your list. Kept separately for each account, and only in this browser: your account doesn't keep them.",
+    lasts: "Until you log out, delete your account, or clear this site's data. After that, their jobs show again until you hide them again.",
   },
   {
     name: "The logo animation",

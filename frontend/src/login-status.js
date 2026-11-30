@@ -94,6 +94,10 @@ export function readAccountItem(name, id = loggedInId()) {
 // Remembers who just logged in. Log in, Sign up, and Reset password run this
 // with the id Supabase gives back (session.user.id)
 export function markLoggedIn(userId) {
+    // Someone else was logged in here and didn't log out (Sign up or Log in over
+    // their login): their copies go, like on Log out, so the next person can't read them
+    const before = loggedInId();
+    if (before && before !== userId) forgetAccountCopies(before, { keepUnsent: true });
     idInMemory = userId;
     try {
         localStorage.setItem(storageKey, userId);
@@ -115,7 +119,8 @@ function forgetLogin() {
 }
 
 // Deletes this browser's copies of one account's things (every saved item whose
-// name ends in ":<id>": profile, resume, tracker, hidden companies). The account
+// name ends in ":<id>": profile, resume, tracker, hidden companies, when you
+// last visited Opportunities, in localStorage and in this tab's sessionStorage). The account
 // itself keeps them. Log out and Delete my account both run this, so on a shared
 // computer the next person can't read yours, even in the browser's developer tools.
 // keepUnsent (Log out): changes made offline that haven't reached the account yet
@@ -126,8 +131,13 @@ export function forgetAccountCopies(id, { keepUnsent = false } = {}) {
     try {
         const keep = new Set();
         if (keepUnsent) {
-            if (localStorage.getItem('scoutsearch-resume-unsent:' + id) === 'yes') {
-                for (const name of ['scoutsearch-resume', 'scoutsearch-resume-unsent', 'scoutsearch-resume-base']) keep.add(name + ':' + id);
+            // the resumes: "scoutsearch-resumes" (all of them, since 2026-11-29),
+            // and "scoutsearch-resume" (just one, saved before that), each with
+            // its "-unsent" and "-base" (resume-storage.js)
+            for (const start of ['scoutsearch-resumes', 'scoutsearch-resume']) {
+                if (localStorage.getItem(start + '-unsent:' + id) === 'yes') {
+                    for (const name of [start, start + '-unsent', start + '-base']) keep.add(name + ':' + id);
+                }
             }
             const outbox = JSON.parse(localStorage.getItem('scoutsearch-applications-outbox:' + id) ?? '[]');
             if (Array.isArray(outbox) && outbox.length > 0) {
@@ -139,6 +149,16 @@ export function forgetAccountCopies(id, { keepUnsent = false } = {}) {
         }
     } catch {
         // storage is off (or a saved item is broken): there's nothing more to remove
+    }
+    // This tab's own copies too (sessionStorage only lasts while the tab is open,
+    // but the next person can use the same tab): like the start of your visit to
+    // Opportunities (data/last-visit.js)
+    try {
+        for (const key of Object.keys(sessionStorage)) {
+            if (key.startsWith('scoutsearch-') && key.endsWith(':' + id)) sessionStorage.removeItem(key);
+        }
+    } catch {
+        // storage is off: there's nothing to remove
     }
 }
 
@@ -169,11 +189,15 @@ export async function markLoggedOut() {
 // - INITIAL_SESSION with no session: the site just opened, we thought you were
 //   logged in, but Supabase has no login for you anymore
 // Either way, forget it, so the login guard sends you to Log in instead of
-// showing pages that can't load your things.
+// showing pages that can't load your things. And delete this browser's copies
+// of that account's things, the same as Log out does (a login that ran out on a
+// shared computer must not leave them behind for the next person)
 if (supabase) {
     supabase.auth.onAuthStateChange((event, session) => {
         const loginEnded = event === 'SIGNED_OUT' || (event === 'INITIAL_SESSION' && !session);
         if (loginEnded && isLoggedIn()) {
+            // whose copies to delete: read it before forgetting the login
+            forgetAccountCopies(loggedInId(), { keepUnsent: true });
             forgetLogin();
         }
     });
@@ -183,8 +207,13 @@ if (supabase) {
 // tells this tab with a "storage" event (event.key null = everything was cleared)
 window.addEventListener('storage', (event) => {
     if (event.key === storageKey || event.key === null) {
+        // who was logged in here before (this tab's memory, or the old saved value)
+        const before = idInMemory ?? (event.oldValue && event.oldValue !== 'yes' ? event.oldValue : null);
         // The other tab's answer wins over this tab's copy in memory
         idInMemory = event.newValue && event.newValue !== 'yes' ? event.newValue : null;
+        // That account isn't logged in here anymore: the other tab already deleted its
+        // copies in localStorage, but this tab's own (sessionStorage) are only here
+        if (before && before !== idInMemory) forgetAccountCopies(before, { keepUnsent: true });
         tellListeners();
     }
 });

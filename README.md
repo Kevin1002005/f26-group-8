@@ -9,10 +9,13 @@ every page.
 - Opportunities (`/discovery`): real internships, co-ops, research positions, and programs from
   the backend (Greenhouse, Lever, and JSearch), with search, filters, and an Application tracker
   (`/applications`) saved with your account;
-- a Resume builder (`/resume`) that prints to PDF and is saved with your account, the Feed, and
-  Settings (appearance and accessibility).
+- a Resume builder (`/resume`) that prints to PDF and is saved with your account, My info
+  (`/my-info`: your private details, which Opportunities uses for Best fit), and Settings
+  (appearance and accessibility).
 
-The people and posts on the Feed, Profile, and Network pages are still made-up examples.
+ScoutSearch is about opportunities and resumes. The Feed (posts, comments, likes, and follows),
+Network, Messages, and the public Profile page were taken out in November 2026, and everything
+posted on the Feed was deleted. The old addresses `/profile` and `/editprofile` open My info.
 
 ## Layout
 
@@ -40,8 +43,11 @@ safe to run again.
 3. `backend/sql/roles.sql`
 4. `backend/sql/applications.sql` (the Application tracker; needs `jobs.sql` first)
 5. `backend/sql/resumes.sql` (the Resume builder)
-6. `backend/sql/student_profiles.sql` (the welcome guide, Profile, and Edit profile)
-7. `backend/sql/feed.sql` (the Feed: posts, comments, likes, and follows)
+6. `backend/sql/student_profiles.sql` (the welcome guide and My info)
+
+(There used to be a 7th, `feed.sql`, for the Feed. It was deleted with the Feed. A Supabase project
+that ran it still has its `posts`, `post_comments`, `post_likes`, and `follows` tables, which
+nothing uses anymore: drop them.)
 
 **2. Login settings.** In Supabase, go to Authentication → URL Configuration:
 - set the Site URL to `http://localhost:5173`;
@@ -74,19 +80,17 @@ The frontend's `/api/...` requests go to the backend through Vite's proxy (`vite
   best fit, deadline, company), 50 a page, and each job's best-fit score and reasons
   (`backend/src/fit.ts`, from your profile and resume). `POST /api/jobs/refresh` checks the job sites
   for new listings (the sources without a daily limit), at most once every 30 minutes for the site.
-- `/api/feed` is the Feed: posts, comments, likes, and follows. Everyone logged in sees every post;
-  only the writer can delete theirs.
 - `GET /api/jobs` lists open jobs, newest posted first (`posted_at`, the date the company's job
   site gives). It takes `type`, `level`, `setting`, `paid`, `q` (search) and `page` (50 jobs per page).
 - `GET /api/jobs/:id` returns one job.
 - `/api/applications` (GET, POST, PATCH `/:id`, DELETE `/:id`) is your Application tracker
-  (our jobs, the Feed's examples, and jobs typed in from other sites, with notes), and
+  (our jobs, and jobs typed in from other sites, with notes), and
   `/api/resumes/me` (GET, PUT) is your resume. Both need you to be logged in, and only ever
   touch your own.
 - `/api/student-profile/me` (GET, PUT) is your profile: what you fill in on the welcome guide
-  (`/welcome`) and Edit profile. New accounts are sent to the guide until they finish or skip it
-  (`onboarded_at`). It's its own table, separate from `profiles`. The Profile page shows it, plus
-  the education, experience, and projects from your resume.
+  (`/welcome`) and My info (`/my-info`). New accounts are sent to the guide until they finish or
+  skip it (`onboarded_at`). It's its own table, separate from `profiles`. Only the student sees it:
+  Opportunities uses it for "Who it's for", "For your major", and Best fit.
 - `GET /api/account/export` and `DELETE /api/account` are Settings' "Download my data" and
   "Delete my account". Deleting removes the Supabase login, and the profile, tracker, and resume
   go with it (their tables are set to `on delete cascade`).
@@ -113,7 +117,39 @@ The frontend's `/api/...` requests go to the backend through Vite's proxy (`vite
   skipped JSearch and ends with an error code on purpose: old JSearch jobs aren't closed.
 - The live site shows whatever is in Supabase's `jobs` table, so run the importer before a demo.
   It also fills in each job's posting date, so run it again after running `jobs.sql` (step 6).
+- **"Search the web"** on Opportunities (`backend/src/web-search.ts`): once a student types a search,
+  they can ask Gemini (with Google Search) for more postings. Only the typed words are sent, never the
+  profile (the Data Policy says so). Every link it gives is checked on its hiring site's own job feed
+  (Greenhouse, Lever, Ashby, SmartRecruiters, Workable: `backend/src/job-sources/web.ts`), so made-up and
+  closed postings are dropped. The real ones are saved for everyone as source `web`, and each import
+  checks them again. It needs `AI_API_KEY` on Render and `jobs.sql` step 4 run again (it adds `web`).
+  Limits: 10 searches per student per day and 200 for the whole site (`WEB_SEARCHES_PER_STUDENT`,
+  `WEB_SEARCHES_PER_DAY`), and at most 3 running at once. If the free key can't use Google Search,
+  the message under the button says web search isn't available (the search isn't counted, and web
+  search rests for 10 minutes). The company name shown for a find comes from the hiring site or
+  `found-boards.json`, never from the AI.
 - The routes, rules and what's planned next are in `backend/plans.md`.
+
+### Keeping jobs up to date (automatic)
+
+`.github/workflows/update-jobs.yml` has GitHub run the importer by itself: the sources with no daily
+limit every 6 hours, and everything (Adzuna too) once a day at about 6 AM Boston time. It runs on
+GitHub's computers, so it doesn't use the Render server's memory. Every run reads the company boards
+in the committed `found-boards.json` (to add new ones, run `npm run find-boards` and commit the file).
+To turn it on in a copy of the repo (a fork):
+
+1. **Actions** tab: if GitHub asks, click the button that turns workflows on for the fork.
+2. **Settings → Secrets and variables → Actions → Secrets:** add `SUPABASE_URL` and
+   `SUPABASE_SECRET_KEY` (the same values as `backend/secrets.env`), plus any of `ADZUNA_APP_ID`,
+   `ADZUNA_APP_KEY`, `USAJOBS_API_KEY`, `USAJOBS_EMAIL`, `JSEARCH_API_KEY` (or `OPENWEBNINJA_API_KEY`),
+   and `AI_API_KEY`. A source whose key is missing is just left out.
+3. **Same page → Variables:** add `RUN_JOB_IMPORTS` with the value `true`. Copies without it skip the job.
+   If `AI_API_KEY` is a Groq key instead of Gemini, also add `AI_BASE_URL` and `AI_MODEL` here
+   (and `AI_JOBS_PER_RUN` to tag more or fewer jobs per run).
+4. Try it: **Actions → Update job listings → Run workflow**. The log says what each source saved.
+
+GitHub pauses scheduled runs in a repo that gets no pushes for 60 days. By hand, the same options work:
+`npm run import-jobs -- --quick` (only the no-limit sources) and `-- --skip-unset`.
 
 ## Checks
 
@@ -129,9 +165,8 @@ Your profile, resume, and Application tracker are saved with your account (the
 you log in on.
 
 Your profile and resume share a few parts (name, city, first school, skills), kept in step by
-`frontend/src/data/profile-resume-sync.js`: change one in the welcome guide, Edit profile, or the
-Resume builder, and the other updates. The top bar and your Feed posts use your profile's name
-and headline.
+`frontend/src/data/profile-resume-sync.js`: change one in the welcome guide, My info, or the
+Resume builder, and the other updates. The top bar's menu uses your profile's name.
 
 Each browser also keeps its own copy (localStorage), under your account's id. That's what
 makes pages open right away, and what keeps them working when the server can't be reached:
@@ -188,9 +223,12 @@ Set these environment variables on the host:
 
 The host sets `PORT` itself, and the backend uses it.
 
-To check it, open the backend's address: the home page says `ABOUT`, and `/api/jobs` shows the
-jobs as JSON. Render's free plan stops the server when nobody uses it for a while, so the
-first visit afterward takes up to a minute.
+To check it, open the backend's address: the home page says `ABOUT`, `/api/health` says
+`{"ok":true}`, and `/api/jobs` shows the jobs as JSON. Render's free plan stops the server when
+nobody uses it for a while, so the first visit afterward takes up to a minute. To shorten that
+wait, every page of the site calls `/api/health` as soon as it opens
+(`frontend/src/wake-server.js`), which wakes the server and starts loading the job list while
+the student is still reading or typing.
 
 ### 2. Connect the site to the backend
 
@@ -245,8 +283,7 @@ These live in the dashboards, not in the code, so only someone with access can c
   nobody can sign up with someone else's address (an address nobody confirmed could otherwise end
   up linked to that person's Google login; the audit couldn't check how Supabase links them).
 - **Supabase → Authentication → URL Configuration:** no wildcard addresses (see above).
-- **Supabase → Project Settings → Data API:** note the **Max Rows** value (1000 by default). The
-  Feed shows at most 50 comments per post, so it stays under it.
+- **Supabase → Project Settings → Data API:** note the **Max Rows** value (1000 by default).
 - **Render:** the old `/auth/signup` and `/auth/login` were deleted (`backend/plans.md` Task S5),
   so the next deploy removes them from the Render address too.
 

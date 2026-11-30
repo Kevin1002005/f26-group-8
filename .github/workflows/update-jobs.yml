@@ -49,9 +49,11 @@ jobs:
       # the full run: the daily timer, or "Run workflow" with full ticked
       FULL_RUN: ${{ github.event.schedule == '43 10 * * *' || inputs.full == true }}
     steps:
-      - uses: actions/checkout@v4
+      # v5 of these two runs on Node.js 24. v4 was made for Node.js 20, which GitHub has retired,
+      # so every run printed a "Node.js 20 is deprecated" warning (2026-11-30)
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: npm

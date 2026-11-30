@@ -30,12 +30,82 @@ export type GreenhouseJob = {
 };
 
 
+// ---------- Asking Greenhouse slowly enough ----------
+// Greenhouse stops answering ("HTTP 429", too many requests) once we ask it about a thousand
+// things in a few seconds, and then refuses every call for a while. In the scheduled imports,
+// about 200 of the 372 boards failed that way, all in the same second (2026-11-29), so their
+// old jobs were never closed and GitHub marked the run as failed. So:
+//   1. fewer calls: a board with 2 or more internships is read in ONE call with every post on
+//      it (?content=true), not one call per internship. Only for boards with at most
+//      ONE_CALL_MOST jobs: a big company's whole board can be over 40 MB (see fetchGreenhouse)
+//   2. spaced out: a new call starts at most every GAP_MS, for all the boards read at once
+//   3. after a 429: every call waits (30 seconds, then 60, then 120), then tries again, and
+//      the calls after that are spaced out twice as much. A call refused MOST_TRIES times
+//      counts as failed, like before
+
+// 138 jobs with every post was 1.6 MB (Figma, 2026-11-30), so 150 is about 2 MB
+const ONE_CALL_MOST = 150;
+const GAP_MS = 100;               // at most 10 new calls a second, to start with
+const MOST_GAP_MS = 2000;         // ...and never slower than one every 2 seconds
+// how long to wait after the first 429. The tests set GREENHOUSE_WAIT_MS to 0, so they don't wait
+const FIRST_WAIT_MS = Number(process.env.GREENHOUSE_WAIT_MS ?? 30_000);
+const MOST_TRIES = 4;
+
+// The spacing, shared by every Greenhouse call in one import (times are in milliseconds, like
+// Date.now()):
+//   gapMs        how long between the starts of two calls (it doubles after each 429)
+//   nextAt       the earliest time the next call may start (the last call's start + gapMs)
+//   pausedUntil  after a 429: no call starts before this
+type Pace = { gapMs: number; nextAt: number; pausedUntil: number };
+
+// true when a call failed because Greenhouse said we asked too much (HTTP 429)
+function isTooMany(err: unknown): boolean {
+  return err instanceof Error && err.message === 'HTTP 429';
+}
+
+// waits ms milliseconds (right away if it's 0 or less)
+const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
+
+// fetchJson, but waiting for this call's turn first, and trying again after a 429 (see above)
+async function askGreenhouse(url: string, pace: Pace): Promise<unknown> {
+  for (let tries = 1; ; tries++) {
+    // wait until this call may start: gapMs after the last call started, and not during a pause.
+    // It checks again after waking up, since another call (or a 429) may have come first.
+    // Nothing else can run between the check and the start below (JavaScript does one thing at
+    // a time until an "await"), so two calls never start closer together than gapMs
+    for (;;) {
+      const waitMs = Math.max(pace.nextAt, pace.pausedUntil) - Date.now();
+      if (waitMs <= 0) break;
+      await sleep(waitMs);
+    }
+    pace.nextAt = Date.now() + pace.gapMs;
+    try {
+      return await fetchJson(url);
+    } catch (err) {
+      if (!isTooMany(err) || tries === MOST_TRIES) throw err;
+      // 30 seconds, then 60, then 120 (** is "to the power of")
+      const waitMs = FIRST_WAIT_MS * 2 ** (tries - 1);
+      // every call waits, not just this one: Greenhouse refuses all of them for a while.
+      // Several calls can get a 429 at once: the longest wait wins (they don't add up), and the
+      // spacing only doubles (and the log only says so) when a NEW pause starts
+      const now = Date.now();
+      if (pace.pausedUntil <= now) {
+        pace.gapMs = Math.min(pace.gapMs * 2, MOST_GAP_MS);
+        console.log(`greenhouse: asked too fast (HTTP 429), waiting ${Math.round(waitMs / 1000)} seconds, then one call every ${pace.gapMs}ms`);
+      }
+      pace.pausedUntil = Math.max(pace.pausedUntil, now + waitMs);
+    }
+  }
+}
+
+
 // Each board is read in two steps:
 //   1. its list of jobs, titles and places only. Small, even for a company with thousands of jobs
-//   2. the full post of each internship on it (in the US), one at a time
-// (Asking for the list WITH every description is one call, but for a big company like Anduril
-// it's over 40 MB, more than we read at once (MOST_BYTES in shared.ts), and a few of those at
-// the same time could use up the server's memory during Refresh)
+//   2. the full posts of its internships (in the US): one call with every post on the board if
+//      it has 2 or more and isn't big (see ONE_CALL_MOST above), or else one call per internship
+// (Asking for the list WITH every description right away is one call, but for a big company like
+// Anduril it's over 40 MB, more than we read at once (MOST_BYTES in shared.ts), and a few of those
+// at the same time could use up the server's memory during Refresh. Step 1 says how big it is)
 export async function fetchGreenhouse(): Promise<SourceResult> {
   // the hand-picked boards, then the found ones (no company twice)
   const boards = boardsFor('greenhouse', BOARDS.map((id) => ({ id, name: id }))).map((board) => board.id);
@@ -44,6 +114,8 @@ export async function fetchGreenhouse(): Promise<SourceResult> {
   const jobsByBoard: ImportedJob[][] = boards.map(() => []);
   // the boards whose calls failed this time (their old jobs stay open, see boardsResult)
   const failed = new Set<string>();
+  // the spacing between calls, for this import (see askGreenhouse)
+  const pace: Pace = { gapMs: GAP_MS, nextAt: 0, pausedUntil: 0 };
 
   // a few companies at a time (BOARDS_AT_ONCE), not all at once, so we don't flood their servers
   await atMostAtOnce(boards, BOARDS_AT_ONCE, async (board, index) => {
@@ -52,7 +124,7 @@ export async function fetchGreenhouse(): Promise<SourceResult> {
     const boardUrl = `https://boards-api.greenhouse.io/v1/boards/${encodeURIComponent(board)}/jobs`;
     try {
       // 1. the list (no descriptions)
-      const body = (await fetchJson(boardUrl)) as { jobs: GreenhouseJob[] };
+      const body = (await askGreenhouse(boardUrl, pace)) as { jobs: GreenhouseJob[] };
       // no list at all means the answer changed shape, not "no jobs": count it as failed
       if (!Array.isArray(body?.jobs)) throw new Error('the answer had no job list');
 
@@ -63,23 +135,42 @@ export async function fetchGreenhouse(): Promise<SourceResult> {
         typeof job?.id === 'number' && typeof job.title === 'string' && isWebLink(job.absolute_url)
         && isInternTitle(job.title) && !isOutsideUS(typeof job.location?.name === 'string' ? job.location.name : null));
 
-      // 2. each internship's full post (the list doesn't have the description)
-      for (const listed of internships) {
-        let job: GreenhouseJob;
+      // Keeps one full post (right away, so if the board fails partway, the posts read before
+      // that are still saved). A job that can't be read at all (a location that's a number, so
+      // .trim() throws) is skipped on its own, so it doesn't lose the rest of this company's jobs
+      const keep = (job: GreenhouseJob) => {
         try {
-          job = (await fetchJson(`${boardUrl}/${listed.id}`)) as GreenhouseJob;
-        } catch (err) {
-          // taken down since step 1: it's gone, so it's just left out
-          if (isGone(err)) continue;
-          throw err;   // anything else: this board failed (the catch at the bottom)
-        }
-        // a job that can't be read at all (a location that's a number, so .trim() throws) is
-        // skipped on its own, so it doesn't lose the rest of this company's jobs
-        try {
-          if (typeof job?.id !== 'number' || typeof job.title !== 'string' || !isWebLink(job.absolute_url)) continue;
+          if (typeof job?.id !== 'number' || typeof job.title !== 'string' || !isWebLink(job.absolute_url)) return;
           jobs.push(toImportedJob(job, board));
         } catch {
           console.error(`greenhouse ${board}: skipped one job that couldn't be read`);
+        }
+      };
+
+      // 2. the internships' full posts (the list doesn't have the descriptions)
+      if (internships.length >= 2 && body.jobs.length <= ONE_CALL_MOST) {
+        // one call with every post on the board
+        const full = (await askGreenhouse(`${boardUrl}?content=true`, pace)) as { jobs: GreenhouseJob[] };
+        if (!Array.isArray(full?.jobs)) throw new Error('the answer had no job list');
+        // each post by its id, to pick out the internships in step 1's order (the same every run).
+        // One taken down since step 1 isn't in it, so it's just left out
+        const byId = new Map(full.jobs.map((job) => [job?.id, job]));
+        for (const listed of internships) {
+          const post = byId.get(listed.id);
+          if (post) keep(post);
+        }
+      } else {
+        // one call per internship (only one internship, or a big board)
+        for (const listed of internships) {
+          let job: GreenhouseJob;
+          try {
+            job = (await askGreenhouse(`${boardUrl}/${listed.id}`, pace)) as GreenhouseJob;
+          } catch (err) {
+            // taken down since step 1: it's gone, so it's just left out
+            if (isGone(err)) continue;
+            throw err;   // anything else: this board failed (the catch at the bottom)
+          }
+          keep(job);
         }
       }
     } catch (err) {

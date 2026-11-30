@@ -21,20 +21,15 @@
   "type": "module",
   "dependencies": {
     "@supabase/supabase-js": "^2.117.3",
-    "bcrypt": "^6.0.0",
     "express": "^5.2.1",
-    "jsonwebtoken": "^9.0.3",
     "tsx": "^4.23.15"
   },
   "devDependencies": {
-    "@types/bcrypt": "^6.0.0",
     "@types/express": "^5.0.6",
-    "@types/jsonwebtoken": "^9.0.10",
     "@types/node": "^26.6.4",
     "typescript": "^7.0.2"
   },
   "allowScripts": {
-    "esbuild@0.28.2": true,
-    "bcrypt@6.0.0": true
+    "esbuild@0.28.2": true
   }
 }

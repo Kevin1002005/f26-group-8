@@ -1,58 +1,48 @@
 ---
 name: test-auth
-description: Manually test the backend auth flow (POST /auth/signup, POST /auth/login, JWT middleware) with curl against the running server. Use when asked to test, check, or debug sign up, log in, tokens, or authenticateToken.
+description: Test the backend's login check (authenticateToken, requireRole) and the account routes (GET /api/auth/me, POST /api/auth/employer-request), with the automated tests and with curl against the running server. Use when asked to test, check, or debug logging in, tokens, roles, profiles, or authenticateToken.
 ---
 
-# Test the auth endpoints
+# Test logging in and the account routes
 
-Start the backend first (see the `run-app` skill). Base URL: `http://localhost:3000`.
-Routes live in `backend/src/auth.ts`; the JWT middleware is in `backend/src/middleware.ts`.
+Logging in is Supabase Auth (Google, or email and password), done by the frontend. The backend
+never sees a password: it only checks the Supabase token the frontend sends as
+`Authorization: Bearer <token>` (`authenticateToken` in `backend/src/middleware.ts`).
+The old `/auth/signup`, `/auth/login`, and `JWT_KEY` were deleted in `backend/plans.md` Task S5.
 
-Use a throwaway username (for example `test_<timestamp>`) because signups are written to the real Supabase `users` table.
-
-## Sign up
+## 1. The automated tests (start here)
 
 ```bash
-curl -s -X POST http://localhost:3000/auth/signup \
-  -H "Content-Type: application/json" \
-  -d '{"username":"test_123","password":"pw123"}'
+cd backend && npm test
 ```
 
-| Case | Expected |
+`src/routes.test.ts` runs the real routes against a fake Supabase (`src/fake-supabase.ts`), so it
+never touches the team's real database. It covers 401s, first-visit profile creation, roles, and
+the employer/admin job routes. Add a test there for any new account or role rule.
+
+## 2. curl against the running server (no token needed)
+
+Start the backend first (see the `run-app` skill). These never reach the database:
+
+| Request | Expected |
 |---|---|
-| New username | `201 {"message":"User created"}` |
-| Same username again | `409 {"error":"Username already taken"}` |
-| Missing username or password | `400` |
+| `GET /api/auth/me` with no `Authorization` header | `401 {"error":"Not logged in"}` |
+| `GET /api/auth/me` with `Authorization: Bearer garbage` | `401 {"error":"Not logged in"}` |
+| `POST /auth/login` (old path) | `404` |
 
-## Log in
+## 3. With a real login (only when the user asks)
 
-```bash
-curl -s -X POST http://localhost:3000/auth/login \
-  -H "Content-Type: application/json" \
-  -d '{"username":"test_123","password":"pw123"}'
-```
-
-| Case | Expected |
-|---|---|
-| Correct credentials | `200 {"token":"<jwt>"}` (expires in 6h) |
-| Wrong password or unknown user | `401 {"error":"Invalid username or password"}` |
-| `JWT_KEY` missing from secrets.env | `500` |
-
-## Protected routes
-
-`authenticateToken` reads `Authorization: Bearer <token>`:
+A real token comes from the browser: log in on the site, then in the browser console run
+`(await supabase.auth.getSession()).data.session.access_token`, or ask the user to paste one.
+Calling `GET /api/auth/me` with it creates that person's row in the REAL `profiles` table, so
+only do this with the user's own test account, and never with someone else's token.
 
 ```bash
-curl -s http://localhost:3000/<protected-route> -H "Authorization: Bearer $TOKEN"
+curl -s http://localhost:3000/api/auth/me -H "Authorization: Bearer $TOKEN"
 ```
 
-No token gives `401`, a bad or expired token gives `403`, and a valid one sets `req.user`.
-No route uses the middleware yet, so mount it on a route before testing.
+Expected: `200` with `{ id, email, username, display_name, avatar_url, role, company_name, employer_verified }`.
 
 ## Windows note
 
 In PowerShell, `curl` is an alias for `Invoke-WebRequest`. Use `curl.exe`, or run the commands in Git Bash.
-
-## Cleanup
-
-Tell the user which test usernames were created so they can delete them from Supabase. Don't delete rows yourself unless asked.

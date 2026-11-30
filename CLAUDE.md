@@ -7,10 +7,10 @@ Oasis NEU group project: a social/networking web app with a React frontend and a
 Two separate npm projects, each with its own `package.json` and `node_modules`:
 
 - `frontend/` — React 19 + Vite + Tailwind 4, routing with `react-router`. Pages in `src/pages/`, shared components in `src/components/`, routes in `src/App.jsx`.
-- `backend/` — Express 5 + TypeScript (ESM, run with `tsx`, no build step), Supabase (Postgres) for data, bcrypt for passwords, jsonwebtoken for auth.
+- `backend/` — Express 5 + TypeScript (ESM, run with `tsx`, no build step), Supabase (Postgres) for data, Supabase Auth for logging in (Google, or email and password).
   - `src/app.ts` — server entry, port 3000
-  - `src/auth.ts` — `/auth/signup`, `/auth/login`
-  - `src/middleware.ts` — `authenticateToken` (JWT Bearer check)
+  - `src/auth.ts` — `/api/auth/me` (the old `/auth/signup` and `/auth/login` were deleted in plans.md S5)
+  - `src/middleware.ts` — `authenticateToken` (checks the Supabase token in the Bearer header), `requireRole`
   - `src/db.ts` — shared Supabase client
   - `plans.md` — current backend task list
 
@@ -26,7 +26,7 @@ cd frontend && npm run lint
 
 ## Secrets
 
-`backend/secrets.env` (gitignored) holds `JWT_KEY`, `SUPABASE_URL`, `SUPABASE_SECRET_KEY`. Never read, print, or commit it.
+`backend/secrets.env` (gitignored) holds `SUPABASE_URL`, `SUPABASE_SECRET_KEY`, and the optional job-importer keys (see `secrets.env.example`). Never read, print, or commit it.
 
 ## Conventions
 

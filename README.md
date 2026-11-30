@@ -20,7 +20,7 @@ The people and posts on the Feed, Profile, and Network pages are still made-up e
   `src/components/`, and routes in `src/App.jsx`. All styles are in `src/index.css`.
 - `backend/`: Express 5 and TypeScript (run with `tsx`, no build step), using Supabase (Postgres).
   - `src/app.ts`: the server, on port 3000.
-  - `src/auth.ts`: the old `/auth/signup` and `/auth/login` routes.
+  - `src/auth.ts`: `/api/auth` (your own account: `GET /api/auth/me`).
   - `src/jobs.ts`: `/api/jobs`.
   - `src/import-jobs.ts` and `src/job-sources/`: the job importer.
   - `src/middleware.ts`: the login token check.
@@ -50,7 +50,7 @@ safe to run again.
 
 **3. Secrets.** Never commit these files. They're in `.gitignore`.
 - **`backend/secrets.env`:** copy `backend/secrets.env.example` to `secrets.env`, then fill it in.
-  The example explains each value: `SUPABASE_URL`, `SUPABASE_SECRET_KEY`, `JWT_KEY`, and the
+  The example explains each value: `SUPABASE_URL`, `SUPABASE_SECRET_KEY`, and the
   importer's keys, which are all optional (a source without its key skips itself): `JSEARCH_API_KEY`,
   `USAJOBS_API_KEY` + `USAJOBS_EMAIL`, and `ADZUNA_APP_ID` + `ADZUNA_APP_KEY`. `AI_API_KEY` (a free
   Google Gemini key) turns on the AI tags for job posts (also optional).
@@ -183,7 +183,8 @@ Create a web service from the GitHub repo:
 Set these environment variables on the host:
 - `SUPABASE_URL` and `SUPABASE_SECRET_KEY`: the same values as in `secrets.env`. These stay
   on the host and never go on Vercel.
-- `JWT_KEY`: only needed for the old `/auth/signup` and `/auth/login` routes.
+- `JWT_KEY` is no longer used (the old `/auth/signup` and `/auth/login` were deleted in
+  `backend/plans.md` Task S5): you can delete it from the host.
 
 The host sets `PORT` itself, and the backend uses it.
 
@@ -246,9 +247,8 @@ These live in the dashboards, not in the code, so only someone with access can c
 - **Supabase → Authentication → URL Configuration:** no wildcard addresses (see above).
 - **Supabase → Project Settings → Data API:** note the **Max Rows** value (1000 by default). The
   Feed shows at most 50 comments per post, so it stays under it.
-- **Render:** the old `/auth/signup` and `/auth/login` are only on the Render address. They're
-  limited to 2 at a time and 20 a minute now, but nothing uses them: deleting them
-  (`backend/plans.md` Task S5) removes the risk.
+- **Render:** the old `/auth/signup` and `/auth/login` were deleted (`backend/plans.md` Task S5),
+  so the next deploy removes them from the Render address too.
 
 ### 5. Check the live site
 - Open a deep link like `/discovery` directly, and refresh it.

@@ -1,0 +1,15 @@
+-- plans.md Task S5d. Paste this whole file into Supabase -> SQL Editor -> Run.
+-- Run it only AFTER the backend without the old /auth/signup and /auth/login (Task S5) is
+-- deployed: the old code read and wrote this table, so dropping it first would break that code.
+--
+-- what it removes: public.users, the table the old password login used (username + bcrypt
+-- password hash). Nothing uses it anymore: logging in is Supabase Auth now, and each person's
+-- row is in public.profiles (profiles.sql), keyed to auth.users.
+--
+-- the website itself never called the old routes (Login and Sign up went straight to Supabase),
+-- so the only rows in it came from testing them by hand. Look at it in Table Editor first if
+-- you want to be sure. Supabase will warn that this is destructive: that's expected.
+--
+-- "if exists": safe to run more than once, and on a new Supabase project that never had it.
+-- careful: this is public.users (ours), NOT auth.users (Supabase's list of real accounts).
+drop table if exists public.users;

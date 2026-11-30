@@ -91,13 +91,18 @@ Shared contract (frontend <-> backend), proposed. Change it here first, then in 
     All routes are under /api (the Vite proxy sends /api to port 3000). Every protected route
     needs  Authorization: Bearer <supabase access_token>. Errors are always { error: "..." }.
 
-    GET    /api/auth/me                      -> { id, email, username, display_name, avatar_url, role }
+    GET    /api/auth/me                      -> { id, email, username, display_name, avatar_url, role,
+                                                  company_name, employer_verified }   (built 2026-11-30, S4)
     GET    /api/jobs?type=&level=&setting=&paid=   (anyone)  -> { jobs: [Job] }
     GET    /api/jobs/:id                     (anyone)            -> { job: Job }
     POST   /api/jobs                         (employer)          -> 201 { job }
-    PATCH  /api/jobs/:id                     (owner, staff)      -> { job }
-    POST   /api/jobs/:id/close               (owner, staff)      -> { job }
-    DELETE /api/jobs/:id                     (admin)             -> 204
+    PATCH  /api/jobs/:id                     (owner, admin)      -> { job }
+    POST   /api/jobs/:id/close               (owner, admin)      -> { job }   409 while still pending
+    DELETE /api/jobs/:id                     (admin; owner only while pending) -> 204
+    GET    /api/jobs/mine                    (employer)          -> { jobs: [Job] }, every status
+    POST   /api/auth/employer-request        (student)           body { company_name } -> { profile }
+           (these six built 2026-11-30, JB4 + JB5. Exact fields, limits and errors: backend/plans.md,
+           "Shared contract additions" under "Jobs". Job.status there is 'pending' | 'open' | 'closed')
     GET    /api/admin/listings?status=pending (admin)            -> { jobs: [Job] }   (B16, F19)
     PATCH  /api/admin/listings/:id           (admin)             body { status: 'published' | 'rejected' } -> { job }
     GET    /api/applications                 (student, own)      -> { applications: [Application] }

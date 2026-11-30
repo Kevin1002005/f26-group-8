@@ -18,10 +18,10 @@ Code review fixes (from code-reviewer on Anthony-work, 2026-10-18)
     people/agents can work on different tasks at the same time without
     editing the same file. Don't edit files outside your task.
 
-    Shared contract (keep these the same so tasks don't break each other):
-        POST /auth/signup   body: { username, password }   -> 201/200, or { error } with 400/409/500
-        POST /auth/login    body: { username, password }   -> { token }, or { error } with 400/401/500
-        Token payload: { username }   (matches TokenPayload in middleware.ts)
+    Shared contract: REPLACED by the SSO contract below. /auth/signup and /auth/login were
+    deleted in Task S5 (2026-11-30), so this whole section is history.
+        (was) POST /auth/signup   body: { username, password }
+        (was) POST /auth/login    body: { username, password }   -> { token }
 
     [x] Task 1 - JWT payload name mismatch            files: backend/src/auth.ts
         login now signs { username: user.username } to match TokenPayload. Done.
@@ -87,12 +87,13 @@ SSO login (planned 2026-10-19) - replaces username/password with Supabase Auth
     Start with Google only, end to end, then add the others (dashboard work, no code changes).
     Each task only touches the files listed, so tasks can run in parallel.
 
-    New shared contract (replaces the one above once SSO ships):
-        Backend routes move under /api (done as part of S4), because the frontend's
+    Shared contract (the only one now: SSO shipped, and S5 deleted the old password routes):
+        Backend routes are under /api (done in S4), because the frontend's
         /auth/callback page also starts with /auth: a Vite proxy for "/auth" would send the
         login redirect to Express and it would 404. Frontend proxies only "/api".
         authenticateToken sets  req.user = { id: string, email: string | null }   (id = auth.users.id)
-        GET /api/auth/me  protected -> { id, email, username, display_name, avatar_url },
+        GET /api/auth/me  protected -> { id, email, username, display_name, avatar_url,
+                                         role, company_name, employer_verified },
                           creates profile on first call; errors: { error } with 401/500
         Frontend sends  Authorization: Bearer <supabase access_token>
 
@@ -100,14 +101,15 @@ SSO login (planned 2026-10-19) - replaces username/password with Supabase Auth
         public.users has password hashes and RLS off. Anyone with the publishable key
         could read them at <SUPABASE_URL>/rest/v1/users until RLS is on.
 
-    [ ] Task S1 - Supabase dashboard setup             files: none (dashboard only)  (Anthony)
+    [x] Task S1 - Supabase dashboard setup             files: none (dashboard only)  (Anthony)
         [x] S1a. Authentication -> URL Configuration: Site URL http://localhost:5173,
              add redirect URL http://localhost:5173/**
         [x] S1b. Google Cloud Console: make a free OAuth "Web application" client
              (redirect URI = the callback shown in Supabase's Google provider page).
              Don't turn on billing. Paste client ID + secret into Supabase, enable Google.
-        S1c. ONLY AFTER S2c: copy the PUBLISHABLE key for the frontend team.
+        [x] S1c. ONLY AFTER S2c: copy the PUBLISHABLE key for the frontend team.
              never share the secret key.
+             (done: the frontend logs in with it, frontend/src/supabase.js)
 
     [x] Task S2 - profiles table                       files: backend/sql/profiles.sql (new)  (Anthony)
         [x] S2a. SQL written in backend/sql/profiles.sql (profiles keyed to auth.users.id,
@@ -119,7 +121,11 @@ SSO login (planned 2026-10-19) - replaces username/password with Supabase Auth
     [x] Task S3 - server-side client options           files: backend/src/db.ts  (Anthony)
         S3a. createClient(url, secretKey, { auth: { persistSession: false, autoRefreshToken: false } })
 
-    [ ] Task S4 - GET /api/auth/me                     files: backend/src/auth.ts, backend/src/app.ts  (Anthony)
+    [x] Task S4 - GET /api/auth/me                     files: backend/src/auth.ts, backend/src/app.ts  (Anthony)
+        Done 2026-11-30. Also sends role, company_name, employer_verified (roles.sql), which the
+        frontend needs for F8. An account deleted while its token still works gets 401, not 500.
+        Tested in backend/src/routes.test.ts against a fake Supabase (fake-supabase.ts), so the
+        tests never touch the real database. Still to try once: the site's own login -> /api/auth/me.
         needs: S2 run, and Jayden's J1a merged FIRST (S4 uses req.user.id, which doesn't
         exist on TokenPayload until J1a; tsx runs anyway but tsc fails). J1b for real tokens.
         S4a. app.ts: app.use('/api/auth', authRouter)  (see shared contract)
@@ -143,12 +149,15 @@ SSO login (planned 2026-10-19) - replaces username/password with Supabase Auth
              Also rejects tokens that aren't role 'authenticated' (the old anon key is a signed token too).
              [ ] still to test with a real login token
 
-    [ ] Task S5 - remove old password login            files: backend/src/auth.ts, backend/package.json  (Anthony)
+    [~] Task S5 - remove old password login            files: backend/src/auth.ts, backend/package.json  (Anthony)
         needs: Google working end to end AND J1 merged
-        S5a. delete /signup, /login, checkCredentials, dummyHash
-        S5b. npm uninstall bcrypt @types/bcrypt jsonwebtoken @types/jsonwebtoken
-        S5c. remove JWT_KEY from secrets.env, update the shared contract above
-        S5d. once nothing uses it: drop table public.users
+        [x] S5a. delete /signup, /login, checkCredentials, dummyHash (and the legacyAuthGuard in app.ts)
+        [x] S5b. npm uninstall bcrypt @types/bcrypt jsonwebtoken @types/jsonwebtoken
+        [~] S5c. remove JWT_KEY from secrets.env, update the shared contract above
+             contract, secrets.env.example, README, CLAUDE.md done. By hand: delete the JWT_KEY line
+             from your own secrets.env, and the JWT_KEY setting on Render (both unused now)
+        [ ] S5d. once nothing uses it: drop table public.users
+             after this deploys, run backend/sql/drop-old-users.sql in the SQL Editor
 
     [ ] Task S6 - more providers                       files: none (dashboard only)  (Anthony)
         S6a. GitHub -> S6b. LinkedIn (linkedin_oidc) -> S6c. Microsoft (azure, stop if it asks for a card)
@@ -159,8 +168,9 @@ SSO login (planned 2026-10-19) - replaces username/password with Supabase Auth
         [x] Google buttons on Login.jsx and Signup.jsx call signInWithOAuth (done 2026-10-24)
         [x] /auth/callback page: not needed. Google redirects back to /login, which finishes
             the login (useEffect + getSession) and goes to /feed
-        [ ] Vite proxy for /api (NOT /auth), Bearer header on backend calls (after S4)
-        [ ] put Supabase values in frontend/.env.local (after S1c)
+        [x] Vite proxy for /api (NOT /auth), Bearer header on backend calls (after S4)
+            (frontend/vite.config.js proxy, frontend/src/api.js adds the header)
+        [x] put Supabase values in frontend/.env.local (after S1c)
 
 Jobs: outside sources + employer postings (planned 2026-11-13) - frontend/plans.md B3 + B6
     Real jobs come from two places and land in one jobs table:
@@ -194,9 +204,27 @@ Jobs: outside sources + employer postings (planned 2026-11-13) - frontend/plans.
         GET  /api/jobs/:id              open AND closed jobs (check status), never pending; else 404
                                         a past-deadline job still says status 'open' here (the list
                                         hides it): check deadline too before showing Apply
-        apply_url is always http:// or https:// (jobs.sql step 3)
-        GET  /api/jobs/mine             (employer)  -> { jobs: [Job] }, every status
+        apply_url is always http:// or https:// (jobs.sql step 3), and at most 500 letters for
+                                        employer jobs (the tracker's link limit)
+        GET  /api/jobs/mine             (employer)  -> { jobs: [Job] }, every status, newest first
         POST /api/auth/employer-request (student)   body { company_name } -> { profile }
+                                        409 if the account isn't a student
+        Built 2026-11-30 (JB5), all need  Authorization: Bearer <token>:
+        POST   /api/jobs                (employer)  body { title, type, level, location?, setting?,
+                                        paid?, pay_text?, deadline?, description?, requirements?,
+                                        apply_url? } -> 201 { job }. Anything else in the body is
+                                        ignored. 400 { error } says which field is wrong.
+                                        409 at 100 open+pending jobs (closed ones don't count),
+                                        or 500 jobs in total, or no company name on the profile
+        PATCH  /api/jobs/:id            (owner or admin, employer jobs only) the same fields, only
+                                        the ones sent change -> { job }. Can't change status
+        POST   /api/jobs/:id/close      (owner or admin) -> { job }. 409 if the job is still pending:
+                                        closed jobs are readable by link, so closing a pending job
+                                        would publish it without a review. Delete it instead
+        DELETE /api/jobs/:id            admin: any job -> 204
+                                        owner: only their own PENDING job (taking back a post nobody
+                                        has seen) -> 204; 409 for a job that's open or closed
+        Someone else's job, or a job that doesn't exist: 404 (the same answer for both)
 
     ORDER: run jobs.sql BEFORE roles.sql (verify_employer in roles.sql updates the jobs table,
     so that table has to exist first).
@@ -214,7 +242,7 @@ Jobs: outside sources + employer postings (planned 2026-11-13) - frontend/plans.
         R1c. revoke execute on verify_employer from public, anon, authenticated
              (otherwise anyone with the publishable key could call it at /rest/v1/rpc)
 
-    [ ] Task JB2 - importer                            files: backend/src/job-sources/ (new folder),
+    [x] Task JB2 - importer                            files: backend/src/job-sources/ (new folder),
                                                               backend/src/import-jobs.ts (new),
                                                               backend/package.json (scripts only)  (Anthony)
         JB2a. one file per source that turns that API's shape into ours; keep only intern/co-op titles
@@ -229,6 +257,10 @@ Jobs: outside sources + employer postings (planned 2026-11-13) - frontend/plans.
             [ ] jsearch.ts written (Jayden, 2026-11-15): run jobs.sql step 4 in Supabase, then a first real run
             [ ] merge similar jobs + only high school / undergrad jobs (Jayden, 2026-11-15): importer steps 1-3,
                 jobs.sql step 5 (same title list as NOT_FOR_OUR_STUDENTS in shared.ts)
+        Status 2026-11-30: the code for all of these is done. import-runner.ts runs 14 sources
+            (USAJOBS, Adzuna and JSearch included, each skipped when its key is missing), with the
+            merging and the high school / undergrad rules, and Refresh on Opportunities runs it.
+            The open boxes above are only "was it run against Supabase", which the code can't show.
 
     [x] Task JB3 - read routes                         files: backend/src/jobs.ts (new),
                                                               backend/src/app.ts (one line)  (Anthony)
@@ -244,13 +276,18 @@ Jobs: outside sources + employer postings (planned 2026-11-13) - frontend/plans.
              so this has to read the table.
         Progress (2026-11-15): J2a written (middleware.ts). Tested: no authenticateToken in front -> 500,
              no profile row -> 403. [ ] still to test with a real profile (profiles is empty until S4)
+             (2026-11-30, Anthony: S4 is done, so GET /api/auth/me makes profiles now. The JB5 routes
+             use requireRole, and routes.test.ts tests it with real profile rows against the fake Supabase)
 
-    [ ] Task JB4 - employer request                    files: backend/src/auth.ts  (Anthony)
+    [x] Task JB4 - employer request                    files: backend/src/auth.ts  (Anthony)
         needs: J1, S4, R1
         JB4a. POST /employer-request { company_name }: only while role is 'student' (else 409);
               sets role 'employer', company_name, employer_verified false. Can never set admin.
+        Done 2026-11-30. The role check is inside the update, so two requests at once can't slip
+        past it. Makes the profile first if /me never ran. Company names: at most 100 letters,
+        invisible characters removed. Tested in routes.test.ts.
 
-    [ ] Task JB5 - employer and admin routes           files: backend/src/jobs.ts  (Anthony)
+    [x] Task JB5 - employer and admin routes           files: backend/src/jobs.ts  (Anthony)
         needs: JB3, J2, JB4
         JB5a. GET /mine (employer), defined BEFORE /:id so Express doesn't read "mine" as an id
         JB5b. POST / (employer): copy only the allowed fields, never insert req.body directly.
@@ -258,6 +295,14 @@ Jobs: outside sources + employer postings (planned 2026-11-13) - frontend/plans.
               and status ('open' if verified, otherwise 'pending')
         JB5c. PATCH /:id and POST /:id/close (owner or admin), employer jobs only
         JB5d. DELETE /:id (admin) -> 204
+        Done 2026-11-30, with two changes to the plan from the code review (see the contract above):
+            - a pending job can't be closed (that would publish it without a review)
+            - so an employer can DELETE their own job while it's still pending
+        Also: every field is checked before the database sees it (clear 400s, not 500s), caps
+        of 100 open+pending / 500 total jobs per employer, and Opportunities forgets its 5-minute
+        copy of the jobs after every change to an open job (never more than one full reload at a
+        time, however many changes). Tested in routes.test.ts and job-cache.test.ts (fake Supabase).
+        Still to try once on the real site: make yourself an employer, post, verify_employer, close.
 
     Not ours - pass to the frontend team:
         [ ] F10: ids are uuid strings (Discovery.jsx uses Number(?job=), ApplicationTracker only
@@ -267,6 +312,7 @@ Jobs: outside sources + employer postings (planned 2026-11-13) - frontend/plans.
             apply_url in a new tab; never render description as HTML
         [ ] Signup: Student / Employer choice (save it before the Google redirect); employers then
             enter a company name -> POST /api/auth/employer-request
+            (the backend side is ready: JB4 and JB5 are done, contract above)
         [ ] PRODUCT.md: the "every job is made up and labeled an example" rule changes
 
 Outside listings - PROPOSED (Kevin, 2026-11-14). Not agreed yet: Anthony and Jayden, keep,

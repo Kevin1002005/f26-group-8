@@ -11,7 +11,7 @@
 #
 # It only runs in a copy of the repo where the setting RUN_JOB_IMPORTS is "true" (Settings ->
 # Secrets and variables -> Actions -> Variables), so other copies of the repo just skip it.
-# The keys it needs go in that same page, under Secrets (README.md, "Keeping jobs up to date").
+# The keys it needs go in that same page, under Secrets (DEVELOPMENT.md, "Scheduled imports").
 # A run can also be started by hand: Actions tab -> Update job listings -> Run workflow.
 name: Update job listings
 

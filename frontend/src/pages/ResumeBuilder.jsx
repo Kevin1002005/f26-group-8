@@ -8,6 +8,11 @@
 //     letter in the example saved ALL of it as yours, and its made-up school,
 //     jobs, and skills then showed on your Profile and counted in Best fit.)
 //   - "Start from scratch" empties the resume you're editing.
+//   - "Upload a resume" reads a resume you already have (a PDF, a Word
+//     file, or a text file) into a new one here, so you can keep editing
+//     it (resume-import.js). The file is read in this browser and never sent
+//     or saved. A note under its name asks you to check each box, and lists
+//     anything that didn't fit one.
 //   - You can keep up to 5 resumes (one for software jobs, one for
 //     restaurant jobs...). The menu at the top picks which one you're
 //     editing; "Copy this resume" and "New blank resume" make another.
@@ -23,6 +28,13 @@
 // students use. We wrote our own code for it; the template's license notices
 // are kept in frontend/public/resume-template-license.txt, and the note under
 // the preview links to it. The styles are in index.css, under "Resume builder page".
+//
+// CHANGED 2026-12-04 (Anthony): added "Upload a resume" (the 3rd bullet above).
+// Why: a student who already has a resume (from Word, Google Docs, or Jake's
+// Resume in Overleaf) had to type all of it in again to use the builder. Now
+// they can upload it, and it becomes one of their resumes, ready to edit.
+// Reading the file and sorting it into the boxes is in resume-import.js (new).
+// Each part marked "NEW" is the change; everything else was already here.
 
 // useState lets the page remember a value and redraw itself when it changes.
 // useRef remembers a value WITHOUT redrawing (here: where the focus goes next).
@@ -70,6 +82,10 @@ import { emptyProfile, latestProfile } from '../data/profile.js';
 import { loggedInId } from '../login-status.js';
 // Your account's email, which also goes on a new resume, like in the welcome guide
 import { useCurrentUser } from '../use-current-user.js';
+// NEW: "Upload a resume": turns a file into a resume (resume-import.js).
+//   fileTypes      the kinds of files the file window offers
+//   UploadProblem  the kind of error that says, in plain words, what's wrong with the file
+import { fileTypes, resumeFromFile, UploadProblem } from '../resume-import.js';
 
 // ---------- The repeating sections ----------
 // Education, Projects, and Experience all work the same way: a list of
@@ -430,6 +446,14 @@ function ResumeBuilder() {
     // true when the last save didn't work (the browser's storage is full or
     // turned off), so the page can warn you before you lose your changes
     const [saveFailed, setSaveFailed] = useState(false);
+    // NEW: "Upload a resume": true while a file is being read (the button waits)
+    const [reading, setReading] = useState(false);
+    // NEW: the note after an upload ({ slotId, fileName, leftOut }), or null.
+    // Only kept while the page is open: it's a reminder, not part of the resume
+    const [uploaded, setUploaded] = useState(null);
+    // NEW: the hidden file box that "Upload a resume" opens (useRef: a way to
+    // reach that box on the page, to "click" it from the button)
+    const fileBox = useRef(null);
 
     // Keyboard users: after Move, Remove, or Add, the button they pressed can
     // move or disappear, and the focus would jump back to the top of the page.
@@ -513,6 +537,8 @@ function ResumeBuilder() {
         const theirs = takeOtherResume();
         if (theirs) {
             setResumes(theirs);
+            // NEW: the upload note was about this device's version, so it goes too
+            setUploaded(null);
             // The one you had open isn't in the other version: open its main one
             // (here, so the page doesn't say "deleted in another tab" instead)
             if (!theirs.slots.some((slot) => slot.id === open.id)) setOpenId(mainSlotOf(theirs).id);
@@ -552,12 +578,14 @@ function ResumeBuilder() {
     // The id for a new resume: one more than the biggest so far, so ids are
     // mostly not used again (only after deleting the newest one). The ids can
     // go up to 1000 (the backend's most); after that, the smallest one no
-    // resume has
-    function nextSlotId() {
-        const next = nextId(resumes.slots);
+    // resume has. NEW: slots: the resumes to look at (the page's, unless you
+    // pass others: "Upload a resume" passes the newest saved ones).
+    // (BEFORE: it took nothing and always looked at resumes.slots)
+    function nextSlotId(slots = resumes.slots) {
+        const next = nextId(slots);
         if (next <= 1000) return next;
         let id = 1;
-        while (resumes.slots.some((slot) => slot.id === id)) id++;
+        while (slots.some((slot) => slot.id === id)) id++;
         return id;
     }
 
@@ -610,6 +638,75 @@ function ResumeBuilder() {
         focusNext.current = 'resume-slot-name';
     }
 
+    // NEW: "Upload a resume": opens the browser's file window (by "clicking" the
+    // hidden file box). At most 5 resumes: if you have 5 already, it says so
+    // now, before you go looking for a file
+    function chooseFile() {
+        if (resumes !== null && atTheMost()) return;
+        fileBox.current.click();
+    }
+
+    // NEW: after you pick a file, resume-import.js reads it into a resume, which
+    // becomes a new one here (your first one becomes your main one). It opens,
+    // and the note under its name says to check each box. Nothing goes on
+    // your profile until you change something, like with any resume
+    async function uploadResume(event) {
+        const file = event.target.files[0];
+        // Empty the file box, so picking the same file again still counts as a pick
+        event.target.value = '';
+        if (!file || reading) return;
+        // whose: read now, before waiting for the file (like startMyResume)
+        const account = loggedInId();
+        setReading(true);
+        setMessage('Reading "' + file.name + '"...');
+        let made;
+        try {
+            made = await resumeFromFile(file);
+        } catch (error) {
+            setReading(false);
+            // An UploadProblem says what's wrong with the file. Anything else
+            // is a mistake in our code, so the message stays general
+            setMessage(error instanceof UploadProblem ? error.message : "Couldn't read that file. Try saving it again as a PDF or a Word file (.docx).");
+            focusNext.current = 'resume-upload';
+            return;
+        }
+        setReading(false);
+        // Someone else logged in while it was being read: it isn't theirs
+        if (loggedInId() !== account) {
+            setMessage('');
+            return;
+        }
+        // Your newest resumes, as saved in this browser: another tab could
+        // have changed them while the file was being read
+        const current = loadResumes(account);
+        if (current !== null && current.slots.length >= mostResumes) {
+            setMessage('You have ' + mostResumes + " resumes, the most you can have. Delete one to make another.");
+            focusNext.current = 'resume-upload';
+            return;
+        }
+        // Named after the file: "Jamie_Rivera_Resume.pdf" becomes "Jamie Rivera Resume".
+        // (The first .replace takes off the ending, the second turns _ into spaces)
+        const name = file.name.replace(/\.[^.]*$/, '').replace(/_+/g, ' ').trim().slice(0, mostNameLetters) || 'Uploaded resume';
+        const id = current ? nextSlotId(current.slots) : 1;
+        const slot = { id: id, name: name, resume: made.resume };
+        changeResumes(current ? { ...current, slots: [...current.slots, slot] } : { main: id, slots: [slot] });
+        pickedOne.current = true;
+        setOpenId(id);
+        // Phones on Preview: switch to the form, where the note is
+        setView('edit');
+        setUploaded({ slotId: id, fileName: file.name, leftOut: made.leftOut });
+        setMessage('Made a new resume from "' + file.name + '". Check it over: the note under its name says what to look for.');
+        // The focus goes to its name box, right above the note (WCAG)
+        focusNext.current = 'resume-slot-name';
+    }
+
+    // NEW: "Hide this note" (the note after an upload). Its button disappears, so
+    // the focus goes back to the name box above it (WCAG)
+    function hideUploadNote() {
+        setUploaded(null);
+        focusNext.current = 'resume-slot-name';
+    }
+
     // The name box in "This resume" (only you see the name; it isn't printed)
     function renameResume(name) {
         changeResumes({ ...resumes, slots: resumes.slots.map((slot) => (slot.id === open.id ? { ...slot, name: name } : slot)) });
@@ -646,6 +743,8 @@ function ResumeBuilder() {
         if (!window.confirm(question)) return;
         changeResumes({ ...resumes, main: newMain.id, slots: rest });
         if (wasOpen) setOpenId(newMain.id);
+        // NEW: its upload note goes with it (a new resume could get the same id later)
+        if (uploaded !== null && uploaded.slotId === slot.id) setUploaded(null);
         // The message says everything that changed (role="status" reads it out, WCAG)
         let said = 'Deleted "' + name + '".';
         if (wasMain) said += ' "' + nameOf(newMain) + '" is your main resume now. Best fit uses it.';
@@ -767,6 +866,8 @@ function ResumeBuilder() {
     function startOver() {
         if (!window.confirm('Clear everything in "' + nameOf(open) + '" and start from scratch?')) return;
         update(blankResume, false);
+        // NEW: nothing from the file is left to check, so its note goes too
+        if (uploaded !== null && uploaded.slotId === open.id) setUploaded(null);
         setMessage('Cleared. Start typing on the left.');
     }
 
@@ -775,6 +876,16 @@ function ResumeBuilder() {
     function download() {
         printAs((resume.contact.name.trim() || 'My') + ' - Resume');
     }
+
+    // NEW: the "Upload a resume" button. It's in two places: next to "Start my
+    // resume" while the example shows, and next to "New blank resume" after
+    // that. Only one of them is ever on the page, so they share an id (for
+    // putting the focus back on it). While a file is read, it waits and says so
+    const uploadButton = (
+        <button type="button" id="resume-upload" className="resume-button" onClick={chooseFile} disabled={reading}>
+            {reading ? 'Reading your file...' : 'Upload a resume'}
+        </button>
+    );
 
     return (
         <>
@@ -790,9 +901,11 @@ function ResumeBuilder() {
                             Resume builder
                             {showingExample && <span className="resume-example-tag">Example</span>}
                         </h1>
+                        {/* NEW: the last sentence, about uploading */}
                         <p className="resume-head-text">
                             Fill in the form and your resume updates as you type. It saves to your account.
-                            When it's ready, download it as a PDF.
+                            When it's ready, download it as a PDF. Already have a resume? Upload it (a PDF,
+                            Word, or text file) and keep editing it here.
                         </p>
                         {/* Which of your resumes you're editing, and the two ways to make
                             another. Not while the example shows (there's nothing of yours
@@ -821,6 +934,8 @@ function ResumeBuilder() {
                                     <button type="button" className="resume-button" onClick={newBlankResume}>
                                         New blank resume
                                     </button>
+                                    {/* NEW: "Upload a resume" (uploadButton, above the return) */}
+                                    {uploadButton}
                                 </div>
                             </div>
                         )}
@@ -869,13 +984,18 @@ function ResumeBuilder() {
                         {/* role="status" makes screen readers read the message when it changes (WCAG) */}
                         <p className="resume-status" role="status">{message}</p>
                         {/* While the example shows, there's nothing of yours to clear
-                            or download, so "Start my resume" is the one button. It's up
+                            or download, so the buttons are the two ways to begin:
+                            "Start my resume" and (NEW) "Upload a resume". They're up
                             here, not in the form's column, so phones (which open on
-                            Preview then) can see it too */}
+                            Preview then) can see them too.
+                            (BEFORE: "Start my resume" was the only button here) */}
                         {showingExample ? (
-                            <button type="button" className="resume-button resume-button-main" onClick={startMyResume}>
-                                Start my resume
-                            </button>
+                            <>
+                                <button type="button" className="resume-button resume-button-main" onClick={startMyResume}>
+                                    Start my resume
+                                </button>
+                                {uploadButton}
+                            </>
                         ) : (
                             <>
                                 <button type="button" className="resume-button" onClick={startOver}>
@@ -887,6 +1007,11 @@ function ResumeBuilder() {
                             </>
                         )}
                     </div>
+                    {/* NEW: the file box behind "Upload a resume". "hidden": it never shows and
+                        Tab skips it, since the button opens it instead (a file box can't
+                        be styled to match the other buttons). accept: the file window
+                        shows only the kinds of files that can be read */}
+                    <input ref={fileBox} type="file" accept={fileTypes} hidden onChange={uploadResume} />
                 </header>
 
                 {/* Phones only: switch between the form and the preview.
@@ -910,10 +1035,12 @@ function ResumeBuilder() {
                         <div className="resume-form">
                             <section className="resume-section" aria-labelledby="resume-example-title">
                                 <h2 id="resume-example-title" className="resume-section-title">This is an example</h2>
+                                {/* NEW: the end of the last sentence, about "Upload a resume" */}
                                 <p className="resume-example-note">
                                     Jamie Rivera is made up, so you can see what a finished resume looks like.
                                     None of it is saved, and none of it goes on your profile. Press "Start my
-                                    resume" at the top to begin yours, with your profile's details filled in.
+                                    resume" at the top to begin yours, with your profile's details filled in,
+                                    or "Upload a resume" to bring in one you already have.
                                 </p>
                             </section>
                         </div>
@@ -999,6 +1126,42 @@ function ResumeBuilder() {
                                             </button>
                                         </div>
                                     </>
+                                )}
+                                {/* NEW: right after "Upload a resume", on the resume made from the
+                                    file: what to check, and what didn't fit any box (so nothing
+                                    is lost without you knowing). It's right under the name box,
+                                    where the focus goes after an upload, so screen readers reach
+                                    it next (WCAG) */}
+                                {uploaded !== null && uploaded.slotId === open.id && (
+                                    <div className="resume-upload-note">
+                                        <p>
+                                            This resume was made from "{uploaded.fileName}". Reading a file isn't
+                                            perfect, so check each box below against your file, and move anything
+                                            that landed in the wrong one.
+                                        </p>
+                                        {uploaded.leftOut.length > 0 && (
+                                            <>
+                                                <p className="resume-upload-note-gap">
+                                                    These parts of your file didn't fit any box, so they aren't on
+                                                    this resume. Copy anything you want to keep into a box below:
+                                                </p>
+                                                <ul className="resume-upload-left">
+                                                    {/* The place in the list is the key: this list never
+                                                        changes order. join('\n') puts each line of the file
+                                                        on its own line (index.css: white-space: pre-line) */}
+                                                    {uploaded.leftOut.map((part, place) => (
+                                                        <li key={place}>
+                                                            <span className="resume-upload-left-heading">{part.heading}:</span>{' '}
+                                                            {part.lines.join('\n')}
+                                                        </li>
+                                                    ))}
+                                                </ul>
+                                            </>
+                                        )}
+                                        <button type="button" className="resume-button resume-upload-hide" onClick={hideUploadNote}>
+                                            Hide this note
+                                        </button>
+                                    </div>
                                 )}
                             </section>
 

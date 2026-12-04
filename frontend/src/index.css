@@ -7633,6 +7633,63 @@ html:has(.discovery-dialog[open]) {
   margin-top: 10px;
 }
 
+/* NEW 2026-12-04 (Anthony): the rules from here down to "Hide this note" are
+   for "Upload a resume" (pages/ResumeBuilder.jsx, resume-import.js) */
+
+/* "Upload a resume" while the file is being read ("Reading your file..."):
+   it can't be pressed again, so the pointer shows "busy" and hovering doesn't
+   light it up. It isn't faded, so its words stay easy to read */
+.resume-button:disabled,
+.resume-button:disabled:hover {
+  background-color: var(--soft);              /* the light "busy" color (words on it 11:1 or more) */
+  cursor: progress;                           /* the pointer shows something is working */
+}
+
+/* The note in "This resume" right after uploading a file: check each box,
+   and what didn't fit (resume-import.js). Only shows on the resume made from
+   the file, until you hide it */
+.resume-upload-note {
+  margin-top: 12px;                           /* space under the "main resume" sentence */
+  max-width: 60ch;                            /* short lines are easier to read */
+  padding: 12px 14px;                         /* space inside: top/bottom, left/right */
+  border: 1px solid var(--line);              /* thin soft edge (decoration only) */
+  border-left: 4px solid var(--primary);      /* a thick blue stripe on the left: "read this" */
+  border-radius: 10px;                        /* rounded corners */
+  background-color: var(--soft);              /* light background, so it stands out from the box */
+  color: var(--text);                         /* navy words (13.8:1; 11:1 or more in every theme) */
+  font-size: 14px;
+}
+
+/* A little space above the second sentence ("These parts didn't fit...") */
+.resume-upload-note-gap {
+  margin-top: 8px;
+}
+
+/* The list of what didn't fit: one dot per section of the file */
+.resume-upload-left {
+  margin-top: 6px;
+  padding-left: 18px;                         /* room for the dots */
+  list-style: disc;                           /* the style reset takes dots away; this puts them back */
+}
+
+/* One section that didn't fit. pre-line keeps each line of the file on its
+   own line, the way it was in the file, so it's easy to copy from */
+.resume-upload-left li {
+  margin-top: 6px;
+  white-space: pre-line;
+  overflow-wrap: anywhere;                    /* a long web address wraps instead of running off a phone */
+}
+
+/* The section's name in that list ("Summary:") */
+.resume-upload-left-heading {
+  font-weight: 700;
+}
+
+/* "Hide this note" */
+.resume-upload-hide {
+  margin-top: 10px;
+}
+
 /* "Your resumes": every resume you have, one row each, with its own Delete
    button, so you can delete any of them without opening it first */
 .resume-slot-list {

@@ -459,25 +459,55 @@ export function isOutsideUS(location: string | null): boolean {
 
 // ---------- merging similar jobs ----------
 
-// "Software Engineer Intern - Summer 2027" and "Software Engineer Intern (Summer 2027)"
-// both become "software engineer intern": lowercase, no years, no seasons, no punctuation
+// CHANGED 2026-12-04 (Anthony): simplifyTitle and simplifyOrganization below match more loosely.
+// Why: the GitHub lists word the same job a little differently, and the old key only matched
+// titles that were almost exactly the same, so about 230 jobs showed up twice on Opportunities.
+// Example: Chick-fil-A's "Digital Transformation & Technology Software Engineer Intern" came from
+// vanshb03 AND "Digital Transformation and Technology Software Engineer Intern - Summer 2027" came
+// from SimplifyJobs: the old key kept the word "and" but turned "&" into a space, so they didn't match.
+// Each line marked "NEW" is the change; the lines without it are what was already here.
+// (jobKey uses these, so this affects mergeSimilarJobs, the aggregator "already listed" check in
+// import-runner.ts, and web-search.ts. The tests are in src/job-key.test.ts)
+
+// NEW: words that only say "this is an internship". Every job we list is one, so they can't tell
+// two jobs apart: "Product Intern" and "Product Internship" are the same job.
+// (co-op is NOT here: a co-op and an internship at one company can really be two jobs)
+const INTERN_ONLY_WORDS = new Set(['intern', 'interns', 'internship', 'internships']);
+
+// "Software Engineer Intern - Summer 2027", "Intern, Software Engineer (Summer 2027)" and
+// "Software Engineer Internship" all become "engineer software": lowercase, no years, no
+// seasons, no punctuation, no "and" (so "&" and "and" match), no intern words, and the words
+// in A-Z order (the lists write one title in different orders: "Intern - Data Science" and
+// "Data Science Intern"). A word that's in a title twice still counts twice, so
+// "Product Management Intern - Program Management" doesn't match "Product Management Intern".
+// (BEFORE: it stopped after .trim(), so "Software Engineer Intern - Summer 2027" became
+// "software engineer intern", and word order, "&", and "intern"/"internship" all mattered)
 function simplifyTitle(title: string): string {
   return title
     .toLowerCase()
     .replace(/['’]/g, '')                              // "master's" -> "masters"
     .replace(/\b20\d\d\b/g, ' ')                        // years
     .replace(/\b(summer|fall|autumn|spring|winter)\b/g, ' ')
-    .replace(/[^a-z0-9]+/g, ' ')                        // punctuation -> spaces
-    .trim();
+    .replace(/[^a-z0-9]+/g, ' ')                        // punctuation (and "&") -> spaces
+    .trim()
+    // NEW: the 4 lines below. Split into words, drop "and" and the intern words, sort A-Z
+    .split(' ')
+    .filter((word) => word !== '' && word !== 'and' && !INTERN_ONLY_WORDS.has(word))
+    .sort()                                             // any word order counts as the same
+    .join(' ');
 }
 
-// "Stripe, Inc." and "stripe" are the same company
+// "Stripe, Inc." and "stripe" are the same company, and so are "Clean Harbors" and
+// "CleanHarbors", or "Stanley Black & Decker" and "Stanley Black and Decker"
+// (BEFORE: "&" was dropped but "and" was kept, "Incorporated" wasn't removed, and spaces were
+// kept, so "Corning Incorporated" / "Corning" and "U-Haul" / "Uhaul" counted as different companies)
 function simplifyOrganization(name: string): string {
   return name
     .toLowerCase()
-    .replace(/\b(inc|llc|ltd|corp|corporation)\b\.?/g, ' ')
-    .replace(/[^a-z0-9]+/g, ' ')
-    .trim();
+    .replace(/&/g, ' and ')                             // NEW: "&" reads as "and"
+    .replace(/\b(inc|llc|ltd|corp|corporation|incorporated)\b\.?/g, ' ')   // NEW: "incorporated" added
+    // NEW: '' instead of ' ' (and no .trim() after): no spaces either, so "U-Haul" = "Uhaul"
+    .replace(/[^a-z0-9]+/g, '');
 }
 
 // two jobs are "the same job" if they're at the same company with the same simplified title.

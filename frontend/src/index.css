@@ -7807,10 +7807,77 @@ html:has(.discovery-dialog[open]) {
   border-top: 1px solid var(--line);
 }
 
-/* The first entry doesn't need a line above it */
-.resume-section-title + .resume-entry {
+/* The first entry doesn't need a line above it.
+   (.resume-section-head: the sections with arrows have their title inside that row) */
+.resume-section-title + .resume-entry,
+.resume-section-head + .resume-entry {
   border-top: 0;
   padding-top: 0;
+}
+
+/* SECTION ORDER: a section's title on the left ("Experience"), its up and down
+   arrows on the right (they use .resume-entry-tools and .resume-icon-button below) */
+.resume-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+/* DRAG: the dotted handle left of an entry's name. Grab it to drag the entry */
+.resume-drag-handle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;                                 /* never squished by a long name */
+  width: 24px;                                /* 24px: big enough to grab easily */
+  height: 32px;                               /* as tall as the arrow buttons next to it */
+  border-radius: 6px;                         /* rounded corners for the hover color */
+  color: var(--subtle);                       /* the dots: the same gray-blue as the entry's name */
+  cursor: grab;                               /* an open hand: "you can grab this" */
+}
+
+/* Pointing at the handle colors it in, so it's clear it does something.
+   (No :focus-visible twin: the handle isn't a Tab stop. Keyboards use the arrows) */
+.resume-drag-handle:hover {
+  background-color: var(--soft);              /* light blue behind the dots */
+  color: var(--text);                         /* darker dots */
+}
+
+/* While holding it: a closed hand */
+.resume-drag-handle:active {
+  cursor: grabbing;
+}
+
+/* The entry's name, next to the handle, takes the space in the middle, so the
+   buttons stay on the right */
+.resume-drag-handle + .resume-entry-title {
+  flex: 1;
+}
+
+/* The entry being dragged fades, so you can see which one is moving */
+.resume-entry-dragging {
+  opacity: 0.45;
+}
+
+/* Where the dragged entry would land: a thick blue line on top of the entry
+   (it goes above it) or under it (it goes below it). inset: the line is drawn
+   inside the entry's edge, so nothing on the page moves */
+.resume-entry-drop-before {
+  box-shadow: inset 0 3px 0 var(--primary);
+}
+
+.resume-entry-drop-after {
+  box-shadow: inset 0 -3px 0 var(--primary);
+}
+
+/* Phones and tablets: most of their browsers can't drag these, so the handle
+   would do nothing. It's hidden there; the arrows move entries instead.
+   "pointer: coarse" means a finger, not a mouse */
+@media (pointer: coarse) {
+  .resume-drag-handle {
+    display: none;
+  }
 }
 
 /* The entry's name on the left ("Job 1"), its buttons on the right */

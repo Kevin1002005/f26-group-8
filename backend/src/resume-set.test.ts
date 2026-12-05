@@ -109,3 +109,16 @@ test('a problem inside one resume says which one', () => {
   assert.ok('problem' in untitled);
   assert.match(untitled.problem, /^In "Untitled resume": /);
 });
+
+test('the order of the sections is kept, cleaned up, and only if the resume has one', () => {
+  // a repeat and an unknown name are dropped, and the missing sections go at the end
+  const checked = cleanResume({ contact: {}, order: ['experience', 'junk', 'experience', 'skills'] });
+  assert.ok('resume' in checked);
+  assert.deepEqual(checked.resume.order, ['experience', 'skills', 'education', 'projects']);
+  // a resume without one stays without one
+  const plain = cleanResume({ contact: {} });
+  assert.ok('resume' in plain);
+  assert.equal('order' in plain.resume, false);
+  // anything but a list is refused
+  assert.ok('problem' in cleanResume({ contact: {}, order: 'skills first' }));
+});

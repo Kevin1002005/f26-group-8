@@ -63,6 +63,21 @@ function copyBoxes(entry: Record<string, unknown>, boxes: Record<string, number>
   return copy;
 }
 
+// The resume's sections, in the order they print when a resume doesn't pick its own
+// (frontend/src/resume-storage.js, "sectionOrder")
+const SECTION_ORDER = ['education', 'projects', 'experience', 'skills'];
+
+// A resume can pick the order of its sections ("order", changed by the arrows on each
+// section in the Resume builder). This cleans it the same way the builder does (orderOf):
+// each section exactly once, anything else dropped, missing ones added at the end.
+// So a broken "order" can never hide a section, and nothing but section names is saved
+function cleanOrder(order: unknown[]): string[] {
+  const kept = order.filter(
+    (key, place): key is string => typeof key === 'string' && SECTION_ORDER.includes(key) && order.indexOf(key) === place,
+  );
+  return [...kept, ...SECTION_ORDER.filter((key) => !kept.includes(key))];
+}
+
 // Checks ONE resume and builds a clean copy of it: only the known sections and boxes,
 // so nothing else ever gets saved. Gives back { resume } or { problem } (a message for a 400)
 export function cleanResume(data: unknown): { resume: Resume } | { problem: string } {
@@ -87,6 +102,12 @@ export function cleanResume(data: unknown): { resume: Resume } | { problem: stri
       cleanList.push({ id: place + 1, ...cleanEntry });
     }
     resume[section] = cleanList;
+  }
+
+  // The order of the sections, only if the resume has one (older resumes don't)
+  if (data.order !== undefined) {
+    if (!Array.isArray(data.order)) return { problem: 'order has to be a list of section names' };
+    resume.order = cleanOrder(data.order);
   }
   return { resume };
 }

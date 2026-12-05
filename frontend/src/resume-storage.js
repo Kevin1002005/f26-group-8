@@ -157,6 +157,28 @@ export const blankResume = {
     skills: [{ id: 1, label: 'Languages', items: '' }],
 };
 
+// ---------- The order of the sections ----------
+// A resume can say which order its sections go in, top to bottom, in
+// "order", like ['experience', 'education', 'projects', 'skills']. (A student
+// with a job but no degree yet might want Experience first.) The arrows on
+// each section in the builder change it.
+// Resumes saved before this was added, the example, and a new blank one have
+// no "order": they use this one. (Contact is always first, so it isn't here)
+export const sectionOrder = ['education', 'projects', 'experience', 'skills'];
+
+// The order of a resume's sections: its own "order", cleaned up so it always
+// has each section exactly once. Anything that isn't a section is dropped,
+// repeats are dropped, and a missing section is added at the end. So an old
+// or broken "order" can never hide a section or show one twice.
+// (backend/src/resume-set.ts cleans it the same way, cleanOrder)
+export function orderOf(resume) {
+    const saved = Array.isArray(resume.order) ? resume.order : [];
+    // .filter keeps a key only if it's a section and its first time in the list
+    const kept = saved.filter((key, place) => sectionOrder.includes(key) && saved.indexOf(key) === place);
+    // Then any section that wasn't there, in the usual order
+    return [...kept, ...sectionOrder.filter((key) => !kept.includes(key))];
+}
+
 // Copies one entry, keeping only the boxes "blank" has, each one as text.
 // Text stays, and a number is turned into text ("2026"). Anything else (a
 // missing box, null, a list, an object) becomes empty, so the page's .trim()
@@ -181,13 +203,18 @@ function fillGaps(saved) {
             .filter((entry) => entry && typeof entry === 'object')
             .map((entry, place) => ({ ...fillBoxes(blankResume[key][0], entry), id: place + 1 }));
     }
-    return {
+    const filled = {
         contact: fillBoxes(blankResume.contact, saved.contact),
         education: fillList('education'),
         projects: fillList('projects'),
         experience: fillList('experience'),
         skills: fillList('skills'),
     };
+    // The order of the sections, cleaned up (orderOf above). Only if it has
+    // one: a resume without "order" stays without it, so it looks the same as
+    // the copy on the server (which has none either) and isn't counted as changed
+    if (saved.order !== undefined) filled.order = orderOf(saved);
+    return filled;
 }
 
 // A quick check that something really is a resume, in case something else

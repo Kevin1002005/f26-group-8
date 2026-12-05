@@ -35,6 +35,17 @@
 // they can upload it, and it becomes one of their resumes, ready to edit.
 // Reading the file and sorting it into the boxes is in resume-import.js (new).
 // Each part marked "NEW" is the change; everything else was already here.
+//
+// CHANGED 2026-12-05 (Jayden): two new ways to rearrange a resume.
+//   - Drag an entry (a school, project, job, or skills line) by the dotted
+//     handle next to its name, and drop it on another entry in the SAME
+//     section to move it there. The arrows still do the same thing, for
+//     keyboards, screen readers, and phones (dragging can't be done with a
+//     keyboard, so there always has to be another way, WCAG 2.5.7).
+//   - Each section (Education, Projects, Experience, Skills) has its own up
+//     and down arrows, to change the order the sections print in. The order is
+//     saved with the resume, as "order" (orderOf in resume-storage.js).
+// Each part marked "DRAG" or "SECTION ORDER" is this change.
 
 // useState lets the page remember a value and redraw itself when it changes.
 // useRef remembers a value WITHOUT redrawing (here: where the focus goes next).
@@ -62,6 +73,8 @@ import {
     mostNameLetters,
     mostResumes,
     nameOf,
+    // SECTION ORDER: the order a resume's sections go in (see resume-storage.js)
+    orderOf,
     saveResumes,
     setOf,
     takeOtherResume,
@@ -199,6 +212,17 @@ function ArrowDownIcon() {
     );
 }
 
+// DRAG: six dots, the usual sign for "you can grab this and drag it"
+function GripIcon() {
+    return (
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <circle cx="9" cy="6" r="1.6" /><circle cx="15" cy="6" r="1.6" />
+            <circle cx="9" cy="12" r="1.6" /><circle cx="15" cy="12" r="1.6" />
+            <circle cx="9" cy="18" r="1.6" /><circle cx="15" cy="18" r="1.6" />
+        </svg>
+    );
+}
+
 function TrashIcon() {
     return (
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
@@ -252,8 +276,57 @@ function Field(props) {
     );
 }
 
+// DRAG: the dotted handle at the left of an entry. Grab it with the mouse and
+// drop the entry on another one in the same section. Only the handle can be
+// grabbed, not the whole entry, so selecting words in a box still works.
+// aria-hidden and no Tab stop: keyboard and screen reader users move entries
+// with the arrow buttons instead, which do the same thing (WCAG 2.5.7).
+// props.name says which entry, for the little tip that shows on hover
+function DragHandle(props) {
+    return (
+        <span
+            className="resume-drag-handle"
+            draggable="true"
+            title={'Drag to move ' + props.name}
+            aria-hidden="true"
+            onDragStart={props.onDragStart}
+            onDragEnd={props.onDragEnd}
+        >
+            <GripIcon />
+        </span>
+    );
+}
+
+// SECTION ORDER: the top of a section: its title on the left, and arrows on
+// the right that move the whole section up or down on the resume.
+//   props.sectionKey  "education", "skills", ... (for the ids)
+//   props.title       "Education"
+//   props.place, props.count   where it is in the order, and how many there are
+//   props.onMove(-1 or 1)      moves it
+function SectionHead(props) {
+    const idStart = 'resume-' + props.sectionKey;
+    return (
+        <div className="resume-section-head">
+            <h2 id={idStart + '-title'} className="resume-section-title">{props.title}</h2>
+            {/* Each label says which section, since every section has the same
+                two arrows (WCAG). The top one can't go up, the bottom one can't go down */}
+            <div className="resume-entry-tools">
+                <button type="button" id={idStart + '-section-up'} className="resume-icon-button" aria-label={'Move ' + props.title + ' section up'} disabled={props.place === 0} onClick={() => props.onMove(-1)}>
+                    <ArrowUpIcon />
+                </button>
+                <button type="button" id={idStart + '-section-down'} className="resume-icon-button" aria-label={'Move ' + props.title + ' section down'} disabled={props.place === props.count - 1} onClick={() => props.onMove(1)}>
+                    <ArrowDownIcon />
+                </button>
+            </div>
+        </div>
+    );
+}
+
 // One entry (one school, project, or job), with Move up, Move down, Remove.
-// props.section is one of the "sections" above; props.entry is the entry
+// props.section is one of the "sections" above; props.entry is the entry.
+// DRAG: props.drag holds what dragging needs (see dragProps in ResumeBuilder):
+// the entry's class while it's dragged or dropped on, and what to do when
+// the handle is grabbed, when another entry is dragged over it, and on a drop
 function EntryEditor(props) {
     const section = props.section;
     const entry = props.entry;
@@ -265,9 +338,13 @@ function EntryEditor(props) {
     // page can find them again to put the keyboard focus back (see ResumeBuilder)
     const idStart = section.key + '-' + entry.id;
 
+    const drag = props.drag;
+
     return (
-        <div className="resume-entry">
+        <div className={drag.className} onDragOver={drag.onDragOver} onDrop={drag.onDrop}>
             <div className="resume-entry-head">
+                {/* DRAG: the handle, left of the entry's name */}
+                <DragHandle name={name} onDragStart={drag.onDragStart} onDragEnd={drag.onDragEnd} />
                 <h3 className="resume-entry-title">
                     {number}{entry[section.nameKey].trim() ? ': ' + entry[section.nameKey] : ''}
                 </h3>
@@ -324,6 +401,88 @@ function ResumePaper(props) {
     const skills = resume.skills.filter((row) => row.items.trim() !== '');
     const nothingYet = !contact.name.trim() && !contactLine && !education.length && !projects.length && !experience.length && !skills.length;
 
+    // SECTION ORDER: each section of the paper, by name, so they can be
+    // drawn in the order the resume picked (orderOf). A section with nothing
+    // filled in is false, and React draws nothing for false.
+    // key: React needs one on each piece of a list (here, the list of sections)
+    const blocks = {
+        education: education.length > 0 && (
+            <section key="education" className="resume-paper-section">
+                <h3 className="resume-paper-heading">Education</h3>
+                {education.map((entry) => (
+                    <div key={entry.id} className="resume-paper-entry">
+                        <div className="resume-paper-row">
+                            <span className="resume-paper-strong">{entry.school}</span>
+                            <span className="resume-paper-right">{entry.location}</span>
+                        </div>
+                        <div className="resume-paper-row resume-paper-italic">
+                            <span>{entry.degree}</span>
+                            <span className="resume-paper-right">{entry.dates}</span>
+                        </div>
+                    </div>
+                ))}
+            </section>
+        ),
+
+        projects: projects.length > 0 && (
+            <section key="projects" className="resume-paper-section">
+                <h3 className="resume-paper-heading">Projects</h3>
+                {projects.map((entry) => (
+                    <div key={entry.id} className="resume-paper-entry">
+                        <div className="resume-paper-row">
+                            {/* "Name | Where", like the template */}
+                            <span className="resume-paper-strong">
+                                {entry.name}{entry.context.trim() ? ' | ' + entry.context : ''}
+                            </span>
+                            <span className="resume-paper-right">{entry.dates}</span>
+                        </div>
+                        {toBullets(entry.bullets).length > 0 && (
+                            <ul className="resume-paper-bullets">
+                                {/* The line's place is its key: the lines are just text */}
+                                {toBullets(entry.bullets).map((line, place) => <li key={place}>{line}</li>)}
+                            </ul>
+                        )}
+                        {entry.link.trim() && <p className="resume-paper-link">{entry.link}</p>}
+                    </div>
+                ))}
+            </section>
+        ),
+
+        experience: experience.length > 0 && (
+            <section key="experience" className="resume-paper-section">
+                <h3 className="resume-paper-heading">Experience</h3>
+                {experience.map((entry) => (
+                    <div key={entry.id} className="resume-paper-entry">
+                        <div className="resume-paper-row">
+                            <span className="resume-paper-strong">{entry.role}</span>
+                            <span className="resume-paper-right">{entry.dates}</span>
+                        </div>
+                        <div className="resume-paper-row resume-paper-italic">
+                            <span>{entry.organization}</span>
+                            <span className="resume-paper-right">{entry.location}</span>
+                        </div>
+                        {toBullets(entry.bullets).length > 0 && (
+                            <ul className="resume-paper-bullets">
+                                {toBullets(entry.bullets).map((line, place) => <li key={place}>{line}</li>)}
+                            </ul>
+                        )}
+                    </div>
+                ))}
+            </section>
+        ),
+
+        skills: skills.length > 0 && (
+            <section key="skills" className="resume-paper-section">
+                <h3 className="resume-paper-heading">Skills</h3>
+                {skills.map((row) => (
+                    <p key={row.id} className="resume-paper-skill">
+                        <span className="resume-paper-strong">{row.label.trim() || 'Skills'}</span>: {row.items}
+                    </p>
+                ))}
+            </section>
+        ),
+    };
+
     return (
         // <article>: one piece that makes sense on its own. The label tells
         // screen readers this is the preview (WCAG)
@@ -333,81 +492,9 @@ function ResumePaper(props) {
             {contact.name.trim() && <h2 className="resume-paper-name">{contact.name}</h2>}
             {contactLine && <p className="resume-paper-contact">{contactLine}</p>}
 
-            {education.length > 0 && (
-                <section className="resume-paper-section">
-                    <h3 className="resume-paper-heading">Education</h3>
-                    {education.map((entry) => (
-                        <div key={entry.id} className="resume-paper-entry">
-                            <div className="resume-paper-row">
-                                <span className="resume-paper-strong">{entry.school}</span>
-                                <span className="resume-paper-right">{entry.location}</span>
-                            </div>
-                            <div className="resume-paper-row resume-paper-italic">
-                                <span>{entry.degree}</span>
-                                <span className="resume-paper-right">{entry.dates}</span>
-                            </div>
-                        </div>
-                    ))}
-                </section>
-            )}
-
-            {projects.length > 0 && (
-                <section className="resume-paper-section">
-                    <h3 className="resume-paper-heading">Projects</h3>
-                    {projects.map((entry) => (
-                        <div key={entry.id} className="resume-paper-entry">
-                            <div className="resume-paper-row">
-                                {/* "Name | Where", like the template */}
-                                <span className="resume-paper-strong">
-                                    {entry.name}{entry.context.trim() ? ' | ' + entry.context : ''}
-                                </span>
-                                <span className="resume-paper-right">{entry.dates}</span>
-                            </div>
-                            {toBullets(entry.bullets).length > 0 && (
-                                <ul className="resume-paper-bullets">
-                                    {/* The line's place is its key: the lines are just text */}
-                                    {toBullets(entry.bullets).map((line, place) => <li key={place}>{line}</li>)}
-                                </ul>
-                            )}
-                            {entry.link.trim() && <p className="resume-paper-link">{entry.link}</p>}
-                        </div>
-                    ))}
-                </section>
-            )}
-
-            {experience.length > 0 && (
-                <section className="resume-paper-section">
-                    <h3 className="resume-paper-heading">Experience</h3>
-                    {experience.map((entry) => (
-                        <div key={entry.id} className="resume-paper-entry">
-                            <div className="resume-paper-row">
-                                <span className="resume-paper-strong">{entry.role}</span>
-                                <span className="resume-paper-right">{entry.dates}</span>
-                            </div>
-                            <div className="resume-paper-row resume-paper-italic">
-                                <span>{entry.organization}</span>
-                                <span className="resume-paper-right">{entry.location}</span>
-                            </div>
-                            {toBullets(entry.bullets).length > 0 && (
-                                <ul className="resume-paper-bullets">
-                                    {toBullets(entry.bullets).map((line, place) => <li key={place}>{line}</li>)}
-                                </ul>
-                            )}
-                        </div>
-                    ))}
-                </section>
-            )}
-
-            {skills.length > 0 && (
-                <section className="resume-paper-section">
-                    <h3 className="resume-paper-heading">Skills</h3>
-                    {skills.map((row) => (
-                        <p key={row.id} className="resume-paper-skill">
-                            <span className="resume-paper-strong">{row.label.trim() || 'Skills'}</span>: {row.items}
-                        </p>
-                    ))}
-                </section>
-            )}
+            {/* SECTION ORDER: the sections, in the order the resume picked
+                (blocks is right above the return) */}
+            {orderOf(resume).map((key) => blocks[key])}
         </article>
     );
 }
@@ -454,6 +541,10 @@ function ResumeBuilder() {
     // NEW: the hidden file box that "Upload a resume" opens (useRef: a way to
     // reach that box on the page, to "click" it from the button)
     const fileBox = useRef(null);
+    // DRAG: the entry being dragged right now, or null.
+    // { section: "experience", id: 2, overId: 3 }: overId is the entry it's
+    // over, where it would land (null until it's over one)
+    const [drag, setDrag] = useState(null);
 
     // Keyboard users: after Move, Remove, or Add, the button they pressed can
     // move or disappear, and the focus would jump back to the top of the page.
@@ -798,7 +889,8 @@ function ResumeBuilder() {
         focusNext.current = 'resume-' + sectionInfo.key + '-add';
     }
 
-    // Moves an entry up (-1) or down (+1) by swapping it with its neighbor
+    // Moves an entry up (-1) or down (+1) by swapping it with its neighbor.
+    // (DRAG: the Skills lines use it now too, with section "skills")
     function moveEntry(section, index, direction) {
         const list = [...resume[section]];
         const other = index + direction;
@@ -810,6 +902,106 @@ function ResumeBuilder() {
         if (direction === -1 && other === 0) arrow = 'down';
         if (direction === 1 && other === list.length - 1) arrow = 'up';
         focusNext.current = section + '-' + list[other].id + '-' + arrow;
+    }
+
+    // ----- DRAG: dragging an entry to a new place in its section -----
+
+    // The handle was grabbed: remember which entry is moving.
+    //   effectAllowed / dropEffect "move": the mouse shows a move arrow, not a "+"
+    //   setData: Firefox won't start a drag without some data, so give it some
+    //   setDragImage: the picture under the mouse is the whole entry, not just
+    //                 the little handle
+    // setTimeout(..., 0) marks it as dragged a moment later: if the entry faded
+    // right away, the browser could take that faded look as the picture
+    function startDrag(section, id, event) {
+        event.dataTransfer.effectAllowed = 'move';
+        event.dataTransfer.setData('text/plain', section + '-' + id);
+        const entryBox = event.currentTarget.closest('.resume-entry');
+        if (entryBox) event.dataTransfer.setDragImage(entryBox, 20, 20);
+        setTimeout(() => setDrag({ section: section, id: id, overId: null }), 0);
+    }
+
+    // An entry is dragged over another one. Only an entry from the SAME section
+    // can land here (a job can't turn into a school), so for the others this
+    // does nothing, and the browser shows the "can't drop here" mouse.
+    // preventDefault is how a box tells the browser "you can drop here"
+    function dragOver(section, id, event) {
+        if (drag === null || drag.section !== section) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = 'move';
+        // Only redraw when it moves onto a different entry, not on every tiny move
+        if (drag.overId !== id) setDrag({ ...drag, overId: id });
+    }
+
+    // Dropped on an entry: the dragged one takes that entry's place, and the
+    // ones in between slide over by one. .splice(from, 1) takes it out of the
+    // list, and .splice(to, 0, it) puts it back in at its new place.
+    // name: what it's called, for the message ("Moved Cashier to place 1.")
+    function dropOn(section, id, event) {
+        event.preventDefault();
+        if (drag === null || drag.section !== section) return;
+        const list = [...resume[section]];
+        const from = list.findIndex((item) => item.id === drag.id);
+        const to = list.findIndex((item) => item.id === id);
+        setDrag(null);
+        if (from === -1 || to === -1 || from === to) return;
+        const [moved] = list.splice(from, 1);
+        list.splice(to, 0, moved);
+        update({ ...resume, [section]: list });
+        // Skills lines are named by their kind; the others by their name box
+        const nameKey = section === 'skills' ? 'label' : sections.find((item) => item.key === section).nameKey;
+        setMessage('Moved ' + (moved[nameKey].trim() || 'it') + ' to place ' + (to + 1) + '.');
+    }
+
+    // Everything one entry needs for dragging, in one bundle (EntryEditor's
+    // props.drag). The entry's class changes while dragging:
+    //   resume-entry-dragging     the one being moved (faded)
+    //   resume-entry-drop-before  where it would land, above this one (a blue line on top)
+    //   resume-entry-drop-after   where it would land, below this one (a blue line under it)
+    // onDragEnd runs when the drag stops, dropped or not (Esc, or let go
+    // somewhere else), so nothing stays faded
+    function dragProps(section, entry, index) {
+        let className = 'resume-entry';
+        if (drag !== null && drag.section === section) {
+            if (drag.id === entry.id) {
+                className += ' resume-entry-dragging';
+            } else if (drag.overId === entry.id) {
+                // Coming from above, it lands under this one; from below, on top of it
+                const from = resume[section].findIndex((item) => item.id === drag.id);
+                className += from < index ? ' resume-entry-drop-after' : ' resume-entry-drop-before';
+            }
+        }
+        return {
+            className: className,
+            onDragStart: (event) => startDrag(section, entry.id, event),
+            onDragEnd: () => setDrag(null),
+            onDragOver: (event) => dragOver(section, entry.id, event),
+            onDrop: (event) => dropOn(section, entry.id, event),
+        };
+    }
+
+    // ----- SECTION ORDER: moving a whole section up or down -----
+
+    // The order of this resume's sections (orderOf in resume-storage.js)
+    const order = orderOf(resume);
+    // What each section is called, for the arrows' labels and the message
+    const sectionTitles = { education: 'Education', projects: 'Projects', experience: 'Experience', skills: 'Skills' };
+
+    // Moves a section up (-1) or down (+1) by swapping it with its neighbor,
+    // like moveEntry. It's saved with the resume as "order"
+    function moveSection(key, direction) {
+        const list = [...order];
+        const index = list.indexOf(key);
+        const other = index + direction;
+        [list[index], list[other]] = [list[other], list[index]];
+        update({ ...resume, order: list });
+        setMessage(sectionTitles[key] + ' moved ' + (direction === -1 ? 'up' : 'down') + '.');
+        // The focus follows the section, like moveEntry: same arrow, or the
+        // other one if it reached the top or bottom (WCAG)
+        let arrow = direction === -1 ? 'up' : 'down';
+        if (direction === -1 && other === 0) arrow = 'down';
+        if (direction === 1 && other === list.length - 1) arrow = 'up';
+        focusNext.current = 'resume-' + key + '-section-' + arrow;
     }
 
     // The Skills lines (each has a label like "Languages" and a list of skills)
@@ -886,6 +1078,37 @@ function ResumeBuilder() {
             {reading ? 'Reading your file...' : 'Upload a resume'}
         </button>
     );
+
+    // SECTION ORDER: one of Education, Projects, or Experience, with its title,
+    // its arrows, its entries, and "+ Add". It's a plain function that gives
+    // back what to draw, not a piece like <EntryEditor />: a piece made inside
+    // ResumeBuilder would be a brand-new piece on every redraw, so React would
+    // throw away its boxes after every letter, and you'd lose your place typing.
+    // (BEFORE: this was written right inside sections.map in the return)
+    function entrySection(section, place) {
+        return (
+            <section key={section.key} className="resume-section" aria-labelledby={'resume-' + section.key + '-title'}>
+                <SectionHead sectionKey={section.key} title={section.title} place={place} count={order.length} onMove={(direction) => moveSection(section.key, direction)} />
+                {resume[section.key].map((entry, index) => (
+                    <EntryEditor
+                        key={entry.id}
+                        section={section}
+                        entry={entry}
+                        index={index}
+                        count={resume[section.key].length}
+                        onChange={(key, value) => changeEntry(section.key, entry.id, key, value)}
+                        onMove={(direction) => moveEntry(section.key, index, direction)}
+                        onRemove={() => removeEntry(section, entry)}
+                        // DRAG: what dragging this entry needs (dragProps above)
+                        drag={dragProps(section.key, entry, index)}
+                    />
+                ))}
+                <button type="button" id={'resume-' + section.key + '-add'} className="resume-add-button" onClick={() => addEntry(section)}>
+                    + Add {section.singular.toLowerCase()}
+                </button>
+            </section>
+        );
+    }
 
     return (
         <>
@@ -1184,48 +1407,54 @@ function ResumeBuilder() {
                                 </div>
                             </section>
 
-                            {/* Education, Projects, Experience: the same piece for each */}
-                            {sections.map((section) => (
-                                <section key={section.key} className="resume-section" aria-labelledby={'resume-' + section.key + '-title'}>
-                                    <h2 id={'resume-' + section.key + '-title'} className="resume-section-title">{section.title}</h2>
-                                    {resume[section.key].map((entry, index) => (
-                                        <EntryEditor
-                                            key={entry.id}
-                                            section={section}
-                                            entry={entry}
-                                            index={index}
-                                            count={resume[section.key].length}
-                                            onChange={(key, value) => changeEntry(section.key, entry.id, key, value)}
-                                            onMove={(direction) => moveEntry(section.key, index, direction)}
-                                            onRemove={() => removeEntry(section, entry)}
-                                        />
-                                    ))}
-                                    <button type="button" id={'resume-' + section.key + '-add'} className="resume-add-button" onClick={() => addEntry(section)}>
-                                        + Add {section.singular.toLowerCase()}
+                            {/* SECTION ORDER: Education, Projects, Experience, and Skills, in
+                                the order this resume picked (order). "place" is where each
+                                one is, so the top one's up arrow and the bottom one's down
+                                arrow turn off. Skills lines have different boxes, so Skills
+                                is drawn its own way; the other three use the same piece.
+                                (BEFORE: always Education, Projects, Experience, then Skills) */}
+                            {order.map((key, place) => key === 'skills' ? (
+                                <section key="skills" className="resume-section" aria-labelledby="resume-skills-title">
+                                    <SectionHead sectionKey="skills" title="Skills" place={place} count={order.length} onMove={(direction) => moveSection('skills', direction)} />
+                                    {resume.skills.map((row, index) => {
+                                        const rowName = row.label.trim() || 'skills line ' + (index + 1);
+                                        // DRAG: the same bundle the other entries get
+                                        const rowDrag = dragProps('skills', row, index);
+                                        return (
+                                            <div key={row.id} className={rowDrag.className} onDragOver={rowDrag.onDragOver} onDrop={rowDrag.onDrop}>
+                                                <div className="resume-entry-head">
+                                                    <DragHandle name={rowName} onDragStart={rowDrag.onDragStart} onDragEnd={rowDrag.onDragEnd} />
+                                                    <h3 className="resume-entry-title">Skills line {index + 1}</h3>
+                                                    {/* DRAG: up and down arrows here too, the keyboard's way
+                                                        to do what dragging does (WCAG 2.5.7). The ids are
+                                                        like the other entries', so the focus can follow */}
+                                                    <div className="resume-entry-tools">
+                                                        <button type="button" id={'skills-' + row.id + '-up'} className="resume-icon-button" aria-label={'Move ' + rowName + ' up'} disabled={index === 0} onClick={() => moveEntry('skills', index, -1)}>
+                                                            <ArrowUpIcon />
+                                                        </button>
+                                                        <button type="button" id={'skills-' + row.id + '-down'} className="resume-icon-button" aria-label={'Move ' + rowName + ' down'} disabled={index === resume.skills.length - 1} onClick={() => moveEntry('skills', index, 1)}>
+                                                            <ArrowDownIcon />
+                                                        </button>
+                                                        <button type="button" className="resume-icon-button" aria-label={'Remove ' + rowName} onClick={() => removeSkill(row)}>
+                                                            <TrashIcon />
+                                                        </button>
+                                                    </div>
+                                                </div>
+                                                <div className="resume-fields">
+                                                    <Field id={'skill-' + row.id + '-label'} label="Kind (like Languages)" maxLength={mostLetters.skills.label} value={row.label} onChange={(value) => changeSkill(row.id, 'label', value)} />
+                                                    <Field id={'skill-' + row.id + '-items'} label="Skills, with commas" maxLength={mostLetters.skills.items} value={row.items} onChange={(value) => changeSkill(row.id, 'items', value)} />
+                                                </div>
+                                            </div>
+                                        );
+                                    })}
+                                    <button type="button" id="resume-skills-add" className="resume-add-button" onClick={addSkill}>
+                                        + Add skills line
                                     </button>
                                 </section>
+                            ) : (
+                                // .find gets this section's info (title, boxes...) from "sections" at the top
+                                entrySection(sections.find((item) => item.key === key), place)
                             ))}
-
-                            <section className="resume-section" aria-labelledby="resume-skills-title">
-                                <h2 id="resume-skills-title" className="resume-section-title">Skills</h2>
-                                {resume.skills.map((row, index) => (
-                                    <div key={row.id} className="resume-entry">
-                                        <div className="resume-entry-head">
-                                            <h3 className="resume-entry-title">Skills line {index + 1}</h3>
-                                            <button type="button" className="resume-icon-button" aria-label={'Remove ' + (row.label.trim() || 'skills line ' + (index + 1))} onClick={() => removeSkill(row)}>
-                                                <TrashIcon />
-                                            </button>
-                                        </div>
-                                        <div className="resume-fields">
-                                            <Field id={'skill-' + row.id + '-label'} label="Kind (like Languages)" maxLength={mostLetters.skills.label} value={row.label} onChange={(value) => changeSkill(row.id, 'label', value)} />
-                                            <Field id={'skill-' + row.id + '-items'} label="Skills, with commas" maxLength={mostLetters.skills.items} value={row.items} onChange={(value) => changeSkill(row.id, 'items', value)} />
-                                        </div>
-                                    </div>
-                                ))}
-                                <button type="button" id="resume-skills-add" className="resume-add-button" onClick={addSkill}>
-                                    + Add skills line
-                                </button>
-                            </section>
                         </div>
                     )}
 

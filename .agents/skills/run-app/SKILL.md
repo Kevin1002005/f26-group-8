@@ -16,7 +16,7 @@ npm run dev        # tsx watch --env-file=secrets.env src/app.ts
 ```
 
 - Listens on http://localhost:3000 (hard-coded in `backend/src/app.ts`).
-- Requires `backend/secrets.env` (gitignored). It must define `JWT_KEY`, `SUPABASE_URL`, and `SUPABASE_SECRET_KEY`. Never print or commit its values; check only that the keys exist.
+- Requires `backend/secrets.env` (gitignored). It must define `SUPABASE_URL` and `SUPABASE_SECRET_KEY`. Never print or commit its values; check only that the keys exist.
 - If startup fails with a Supabase error, a variable is missing from `secrets.env`.
 - Run it in the background so the session isn't blocked, and stop it when finished.
 

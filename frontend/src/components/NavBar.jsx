@@ -1,6 +1,6 @@
 // NavBar.jsx is the bar across the top of every page you see logged in. It
 // stays at the top while you scroll. It has the four parts of ScoutSearch:
-// Opportunities, My applications, Resume, and My info.
+// Opportunities, My applications, Resume, and My info, plus About.
 // It started out as part of the Feed page, which is why its class names still
 // start with "feed-" (the Feed was taken out in 2026-11). The styles are in
 // index.css, under "Top bar (NavBar)". Every page that needs it imports it with:
@@ -28,11 +28,11 @@ function NavBar() {
           but it didn't search anything, and on Discovery it sat right above
           Discovery's own search box (the one that works), so it was taken out */}
       <div className="feed-nav-left">
-        {/* The logo. Clicking it goes back to the About page, the site's front
-            page, so you can always get there from inside the app. (Your home
-            page, Opportunities, is the first link on the right. On About, the
-            Home button brings you back to it) */}
-        <Link to="/about" className="feed-nav-logo">
+        {/* The logo. Clicking it goes to Opportunities (Discovery), your home
+            page inside the app, like the logo on most sites.
+            CHANGED 2026-12-05 (Jayden): it used to go to the About page. About
+            is now its own link on the right ("About" below) */}
+        <Link to="/discovery" className="feed-nav-logo">
           <SiteLogo />
         </Link>
       </div>
@@ -57,6 +57,9 @@ function NavBar() {
         {/* Your details (what used to be "Edit profile"): only you see them,
             and Opportunities uses them to find jobs that fit you */}
         <NavLink to="/my-info">My info</NavLink>
+        {/* NEW 2026-12-05 (Jayden): the About page, the site's front page that
+            explains ScoutSearch. (Before, the logo was the only way back to it) */}
+        <NavLink to="/about">About</NavLink>
         {/* Switches Light / Dark / System. On phones this row moves under the
             logo, so it's still in the top bar, never hidden */}
         <ThemeToggle />

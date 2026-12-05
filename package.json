@@ -1,12 +1,14 @@
 {
   "dependencies": {
+    "@supabase/supabase-js": "^2.118.0",
     "bcrypt": "^6.0.0",
     "bcryptjs": "^3.0.3",
     "dotenv": "^18.0.6",
     "express": "^5.2.1",
     "express.js": "^1.0.0",
     "jsonwebtoken": "^9.0.3",
-    "next-auth": "^5.0.0-beta.32"
+    "next-auth": "^5.0.0-beta.32",
+    "supabase": "^2.122.0"
   },
   "devDependencies": {
     "@types/bcrypt": "^6.0.0",

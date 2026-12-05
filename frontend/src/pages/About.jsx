@@ -25,6 +25,9 @@ import SiteLogo from "../components/SiteLogo.jsx";
 import ThemeToggle from "../components/ThemeToggle.jsx";
 // isLoggedIn tells the page if you're logged in (login-status.js).
 import { isLoggedIn } from "../login-status.js";
+// legal holds the site's facts, like the team's contact email (data/legal.js).
+// The footer shows that email once the team has picked one.
+import { legal } from "../data/legal.js";
 
 // Animated pieces based on React Bits (reactbits.dev). Each file explains
 // what it does, and their styles are in index.css under "React Bits effects".
@@ -157,25 +160,46 @@ const features = [
     },
 ]
 
+// The facts in the "For employers" section (added 2026-12-05), in the
+// business lead's words. Each one is something the site really does, or a
+// rule our team really checks. Don't add a promise here the site doesn't keep
+// (like a number of students, or a partner): the Terms of Service, under
+// "For employers", has the full rules.
+const employerFacts = [
+    "A person on our team checks your organization, and then every listing, before students see it.",
+    "Students apply through your own link. No careers page? A free online form works.",
+    "We never share who students are. You hear from the ones who apply through your link.",
+    "Many students are under 18, so listings must follow child labor laws and can never ask students to pay.",
+    "ScoutSearch is new, so we can't promise how many people will apply.",
+]
+
 // The questions in the "Questions" section. Only the question shows until
 // someone opens it, so the answers don't get in the way of people who
 // don't need them. The ones people ask most come first.
 const questions = [
     {
+        // (2026-12-05) employers can sign up too, and it's free for them as well
         question: "Is ScoutSearch free?",
-        answer: "Yes. ScoutSearch is free to join and use.",
+        answer: "Yes, for students and for employers. ScoutSearch is free to join and use.",
     },
     {
         question: "Can I sign up if I'm under 18?",
         answer: "Yes. High school students can sign up, including students under 18.",
     },
     {
-        // For the adults helping high schoolers. "Employers can't see student profiles" is true
-        // today: there are no employer accounts, and since 2026-11 there are no public profiles
-        // or posts at all (each student's My info is private). Check this answer again before
-        // job listers (employer accounts) are added
+        // For the adults helping high schoolers. Since 2026-12-05 there are employer accounts,
+        // and this is still true: no page or server route gives an employer anything about a
+        // student (no profiles, resumes, trackers, or who saved or applied), and since 2026-11
+        // there are no public profiles or posts at all. Check this answer again (and the
+        // Privacy Policy) before employers are ever shown any numbers about their listings
         question: "I'm a parent or counselor. What should I know?",
-        answer: "It's free, with no ads, and employers can't see student profiles. Some summer programs charge tuition, so check before applying. Students can look without an account: share the \"Browse high school opportunities\" link above.",
+        answer: "It's free, with no ads. Employers can't see students' profiles or resumes, and we never tell them who saved or applied to their listings (students apply on the employer's own site). Some summer programs charge tuition, so check before applying. Students can look without an account: share the \"Browse high school opportunities\" link above.",
+    },
+    {
+        // (2026-12-05) What "checked" means for employer accounts, and what it doesn't:
+        // listings collected from other sites aren't checked one by one
+        question: "How do you check employers?",
+        answer: "A person on our team checks every organization that signs up as an employer, using its website and the details it gives us, before anything it posts can be seen. Then we check each listing it posts before students see it, and turn away listings that ask students to pay, ask for personal details like a Social Security number, or that we can see break child labor laws. Many listings on ScoutSearch come from employers' public job boards instead, and those aren't checked one by one. Either way, a real employer never asks you to pay or for your Social Security number to apply.",
     },
     {
         question: "Is my information safe?",
@@ -296,7 +320,8 @@ function FeatureIcon(props) {
 
 // One white job card in the example search. props.listing is one listing
 // from exampleSearches above. props.big is true for the first card in a tab,
-// which also shows "Why it matched" and the Sign up link.
+// which also shows "Why it matched" and the Sign up link (not when
+// props.loggedIn is true: you already have an account).
 function ListingCard(props) {
     const listing = props.listing;
 
@@ -336,10 +361,13 @@ function ListingCard(props) {
                         </ul>
                     </div>
                     {/* Guests can look at jobs but need an account to apply,
-                        so this goes to the Signup page */}
-                    <Link to="/signup" className="about-listing-link">
-                        Sign up to apply
-                    </Link>
+                        so this goes to the Signup page. "!" means "not": only
+                        when you're NOT logged in */}
+                    {!props.loggedIn && (
+                        <Link to="/signup" className="about-listing-link">
+                            Sign up to apply
+                        </Link>
+                    )}
                 </>
             )}
         </li>
@@ -349,7 +377,8 @@ function ListingCard(props) {
 // The example job search on the right of the first screen.
 // It's built as "tabs" the way screen readers expect (WCAG): the tab buttons
 // say which one is selected, and the arrow keys move between them.
-function ExampleSearch() {
+// props.loggedIn is passed on to the cards (no Sign up link when you're logged in)
+function ExampleSearch(props) {
     // Which tab is selected, as its position in exampleSearches (0 = Internships).
     // setSelected changes it, and React redraws the listings.
     const [selected, setSelected] = useState(0);
@@ -440,7 +469,7 @@ function ExampleSearch() {
                 <p className="about-demo-student">Matches for an example student: {search.student}</p>
                 <ul className="about-listings">
                     {search.listings.map((listing, index) => (
-                        <ListingCard key={listing.id} listing={listing} big={index === 0} />
+                        <ListingCard key={listing.id} listing={listing} big={index === 0} loggedIn={props.loggedIn} />
                     ))}
                 </ul>
             </div>
@@ -544,13 +573,21 @@ function About() {
                                 <ShinyText>Experience before college for high schoolers, and co-ops and internships for college students</ShinyText>
                             </p>
                             <div className="about-hero-actions">
-                                {/* The big Sign up button, with small lights that travel
-                                    around its edge when the page opens and while you
-                                    point at it */}
-                                <StarBorder to="/signup" className="about-button about-button-big">Sign up</StarBorder>
-                                {/* For people who want to look before making an account:
-                                    Opportunities works without one (see Discovery.jsx) */}
-                                <Link to="/discovery" className="about-hero-browse">Browse real opportunities</Link>
+                                {loggedIn ? (
+                                    // Logged in: you already have an account, so the big
+                                    // button goes to Opportunities instead of Sign up
+                                    <StarBorder to="/discovery" className="about-button about-button-big">Go to Opportunities</StarBorder>
+                                ) : (
+                                    <>
+                                        {/* The big Sign up button, with small lights that travel
+                                            around its edge when the page opens and while you
+                                            point at it */}
+                                        <StarBorder to="/signup" className="about-button about-button-big">Sign up</StarBorder>
+                                        {/* For people who want to look before making an account:
+                                            Opportunities works without one (see Discovery.jsx) */}
+                                        <Link to="/discovery" className="about-hero-browse">Browse real opportunities</Link>
+                                    </>
+                                )}
                                 {/* Right under the button, because "is it free?" is often
                                     the first thing people want to know before signing up */}
                                 <p className="about-credit">Free to join. A Northeastern Oasis Project</p>
@@ -558,7 +595,7 @@ function About() {
                         </FadeContent>
 
                         {/* The clickable example job search (the ExampleSearch piece above) */}
-                        <ExampleSearch />
+                        <ExampleSearch loggedIn={loggedIn} />
                     </div>
 
                     {/* "At a glance": the whole page in 3 short facts. It doesn't
@@ -602,7 +639,8 @@ function About() {
                                     jobs for high schoolers ("?level=high-school", see Discovery.jsx) */}
                                 <div className="about-audience-links">
                                     <Link to="/discovery?level=high-school" className="about-audience-link">Browse high school opportunities</Link>
-                                    <Link to="/signup" className="about-audience-link">Sign up free</Link>
+                                    {/* Only when you're not logged in ("!" means "not") */}
+                                    {!loggedIn && <Link to="/signup" className="about-audience-link">Sign up free</Link>}
                                 </div>
                             </SpotlightCard>
                             <SpotlightCard className="about-audience">
@@ -611,15 +649,18 @@ function About() {
                                 {/* The same two links, set to college jobs */}
                                 <div className="about-audience-links">
                                     <Link to="/discovery?level=college" className="about-audience-link">Browse college opportunities</Link>
-                                    <Link to="/signup" className="about-audience-link">Sign up free</Link>
+                                    {!loggedIn && <Link to="/signup" className="about-audience-link">Sign up free</Link>}
                                 </div>
                             </SpotlightCard>
                         </div>
                         {/* Says where the high school or college choice really happens,
-                            since the two links above go to the same form */}
-                        <p className="about-audience-note">
-                            Either way, you'll pick high school or college in the welcome guide, right after you sign up.
-                        </p>
+                            since the two Sign up links above go to the same form. Not
+                            when you're logged in: there are no Sign up links then */}
+                        {!loggedIn && (
+                            <p className="about-audience-note">
+                                Either way, you'll pick high school or college in the welcome guide, right after you sign up.
+                            </p>
+                        )}
                     </FadeContent>
                 </section>
 
@@ -671,6 +712,42 @@ function About() {
                     </FadeContent>
                 </section>
 
+                {/* "For employers" section (added 2026-12-05), for organizations that
+                    want to post positions for students. The footer's "For employers"
+                    link jumps here. The styles are in index.css, under
+                    "About page: for employers" */}
+                <section id="for-employers" className="about-section">
+                    {/* Fades in as you scroll to it. "about-split" puts the heading on
+                        the left and the words on the right, like "Who we are" */}
+                    <FadeContent className="about-inner about-split">
+                        <h2 className="about-section-title">For employers</h2>
+                        <div>
+                            <p className="about-employers-lead">Hiring high school or college students? ScoutSearch is free for employers, too.</p>
+                            {/* The facts from employerFacts at the top of this file.
+                                A list, so screen readers say how many there are */}
+                            <ul className="about-employers-list">
+                                {employerFacts.map((fact) => (
+                                    // Each fact's words are different, so they work as the key
+                                    <li key={fact}>{fact}</li>
+                                ))}
+                            </ul>
+                            {/* TAKE THIS OUT when the posting form ships (package P9):
+                                until then employers can sign up and set up their
+                                organization, but can't post listings yet, so the page
+                                mustn't make it sound like they can */}
+                            <p className="about-employers-note">Posting listings is coming soon. You can set up your organization now, and we'll check it.</p>
+                            {/* Goes to the Sign up form with "Employer" already picked
+                                ("?as=employer", see Signup.jsx). Only when you're NOT
+                                logged in, like the other Sign up buttons on this page */}
+                            {!loggedIn && (
+                                <Link to="/signup?as=employer" className="about-button about-employers-button">
+                                    Sign up as an employer
+                                </Link>
+                            )}
+                        </div>
+                    </FadeContent>
+                </section>
+
                 {/* "Who we are" section. The "Who we are" link in the top bar jumps here */}
                 <section id="who-we-are" className="about-section">
                     {/* Fades in as you scroll to it */}
@@ -702,15 +779,16 @@ function About() {
                 </section>
 
                 {/* The blue band at the very bottom. After reading everything
-                    above, visitors get one more chance to sign up */}
+                    above, visitors get one more chance to sign up (logged in:
+                    a button to Opportunities instead) */}
                 <section className="about-ready" aria-labelledby="about-ready-title">
                     <div className="about-inner about-ready-row">
                         {/* <h2>, like the other section headings, so the heading
                             order stays h1, then h2s (WCAG) */}
                         <h2 id="about-ready-title" className="about-ready-title">Ready to find your first opportunity?</h2>
                         {/* A navy button, because a sky-blue one would disappear on the sky-blue band */}
-                        <Link to="/signup" className="about-button about-button-big about-ready-button">
-                            Sign up
+                        <Link to={loggedIn ? "/discovery" : "/signup"} className="about-button about-button-big about-ready-button">
+                            {loggedIn ? "Go to Opportunities" : "Sign up"}
                         </Link>
                     </div>
                 </section>
@@ -718,7 +796,8 @@ function About() {
 
             {/* The footer at the very bottom: the logo, who made it, and the
                 main links again, for people who scroll to the end looking for them.
-                TEAM TO-DO: add a contact email here once the team picks one */}
+                The team's contact email shows here once it's filled in
+                (teamEmail in data/legal.js) */}
             <footer className="about-footer">
                 <div className="about-inner about-footer-row">
                     <div>
@@ -733,9 +812,21 @@ function About() {
                         <ul className="about-footer-links">
                             <li><a href="#who-its-for">Who it's for</a></li>
                             <li><a href="#why-use-our-platform">Why use our platform?</a></li>
+                            {/* Employers often look for this at the bottom of a page */}
+                            <li><a href="#for-employers">For employers</a></li>
                             <li><a href="#questions">Questions</a></li>
-                            <li><Link to="/login">Log in</Link></li>
-                            <li><Link to="/signup">Sign up</Link></li>
+                            {/* The team's email, as a link that opens your email app. While
+                                teamEmail is still empty (""), "&&" draws nothing at all */}
+                            {legal.teamEmail && (
+                                <li><a href={"mailto:" + legal.teamEmail}>{legal.teamEmail}</a></li>
+                            )}
+                            {/* Log in and Sign up only when you're not logged in */}
+                            {!loggedIn && (
+                                <>
+                                    <li><Link to="/login">Log in</Link></li>
+                                    <li><Link to="/signup">Sign up</Link></li>
+                                </>
+                            )}
                             {/* The copyright notices of the code libraries the site is
                                 built with (vite.config.js writes this file on every build).
                                 A plain <a>, because it's a text file, not one of our pages.

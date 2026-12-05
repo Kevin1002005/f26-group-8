@@ -10,7 +10,11 @@
 // Your answers are saved to your account when you finish (or skip).
 // The last screen points you to the Resume builder (your education,
 // experience, and projects go there) and to Opportunities.
-// The styles for this page are in index.css, under "Welcome guide".
+// It's only for students. People who picked Employer on Sign up are sent on to
+// the employer setup (pages/employer/EmployerSetup.jsx) instead, and step 1 has a
+// "Hiring instead?" link to it, for anyone who meant to set up an employer account.
+// The styles for this page are in index.css, under "Welcome guide" (and the
+// "Hiring instead?" line under "Employer pages: links from the student pages").
 
 // useState remembers the step and your answers. useRef and useEffect move the
 // keyboard focus to each new step's heading (see below)
@@ -36,6 +40,8 @@ import { copyProfileToResume } from "../data/profile-resume-sync.js";
 import { loggedInId } from "../login-status.js";
 // The name on your account, to fill in the Name box for you
 import { useCurrentUser } from "../use-current-user.js";
+// What you picked on Sign up ("Who are you signing up as?"), see data/my-account.js
+import { useSignupChoice } from "../data/my-account.js";
 
 // ---------- The steps ----------
 // One item per step. "Fields" is the group of boxes that step shows
@@ -97,6 +103,9 @@ function Welcome() {
   const navigate = useNavigate();
   const profile = useMyProfile();
   const me = useCurrentUser();
+  // 'employer' if you picked Employer on Sign up, 'student' if not, null for the
+  // split second it takes to read
+  const signupChoice = useSignupChoice();
 
   // Which step is showing: 0 to 2 are the steps, 3 (steps.length) is "You're all set"
   const [current, setCurrent] = useState(0);
@@ -141,6 +150,13 @@ function Welcome() {
   // Opportunities instead. (Not after Finish: "You're all set" is the last step)
   if (profile.state === "ready" && !profile.needsGuide && draft === null && current === 0) {
     return <Navigate to="/discovery" replace />;
+  }
+
+  // You picked Employer on Sign up: this student guide isn't for you. Go to the
+  // employer setup instead (it asks for your organization). Only before you've
+  // typed anything here, so nobody loses answers
+  if (signupChoice === "employer" && draft === null && current === 0) {
+    return <Navigate to="/employer/setup" replace />;
   }
 
   const isDone = current === steps.length;
@@ -288,6 +304,13 @@ function Welcome() {
                 {step.title}
               </h2>
               <p className="welcome-step-subtitle">{step.subtitle}</p>
+              {/* Step 1 only: a way out for someone who's here to hire, not to
+                  look for a job. It goes to the employer setup */}
+              {current === 0 && (
+                <p className="employer-hiring-line">
+                  Hiring instead? <Link to="/employer/setup">Set up an employer account</Link>
+                </p>
+              )}
 
               {/* This step's boxes. step.Fields is one of the groups from
                   ProfileFields.jsx, so <step.Fields /> draws that group */}

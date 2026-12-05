@@ -2,7 +2,9 @@
 // (The file is named so that ad and cookie-banner blockers leave it alone: their lists block
 // files named like "PrivacyPolicy.js" or "CookiePolicy.js", which would stop the page loading.)
 // Everything it says was checked against what the site really does (2026-11-16, the AI section again 2026-11-17,
-// and the Feed, Network, Messages, and public profiles taken out 2026-11-22):
+// and the Feed, Network, Messages, and public profiles taken out 2026-11-22; employer accounts
+// added 2026-12-05, from the employer-portal plan: what they give us, who sees it, and that
+// employers still see nothing about students):
 // no analytics, no ads, no trackers, no cookies. The facts it's built from (who runs
 // the site, the contact email, the services we use) are in data/legal.js; anything
 // not decided yet shows as a highlighted [To fill in: ...].
@@ -33,7 +35,8 @@ const sections = [
       <>
         <p>
           ScoutSearch is a website where high school and college students find internships, co-ops,
-          research positions, and programs, keep track of their applications, and build a resume. It's run
+          research positions, and programs, keep track of their applications, and build a resume. Employers
+          can make an account too, to post positions for students. It's run
           by <Fill value={legal.operator} what="who runs ScoutSearch (a person, team, or organization)" />.
         </p>
         <p>Questions about this policy or your information: <ContactEmail />.</p>
@@ -51,6 +54,9 @@ const sections = [
           <li><strong>Your profile:</strong> what you fill in on the welcome guide or on My info: your name, whether you're in high school or college, school, graduation year, major, city, what kind of position you're looking for, and your skills.</li>
           <li><strong>Your Application tracker:</strong> the jobs you save, which column each one is in, your notes and details on them (a link, a short status, the date you applied), and any jobs you add from other websites.</li>
           <li><strong>Your resumes:</strong> whatever you type into the Resume builder (you can keep up to 5, each with a name only you see), like your name, contact details, education, experience, projects, and skills. Please don't put very sensitive information (like a Social Security number) in it: a resume never needs it.</li>
+          {/* (2026-12-05) employer accounts: the company profile (employer_profiles and
+              profiles.company_name), the 18-or-older box's date, and our reviewers' notes */}
+          <li><strong>If you have an employer account:</strong> your organization's name, website, industry, description, size, and headquarters (city and state); a contact name, and, if you give them, a business email and phone number; when you agreed to the rules for employers; and the listings you post. When our reviewers check your organization or a listing, we also keep their decision and any note (like what needs to change).</li>
         </ul>
         <h3>What's collected automatically</h3>
         <p>
@@ -79,6 +85,7 @@ const sections = [
         <ul>
           <li>To run your account and the features you use: logging in, saving your profile, tracker, and resumes, and showing them on any device you log in on.</li>
           <li>To send emails you ask for, like a password reset link (Supabase sends these).</li>
+          <li>For employer accounts: to check that your organization is real and that each listing follows our rules before students see it, to show your approved listings, and to contact you about your account or listings.</li>
           <li>To keep the site secure and working, for example by finding and stopping misuse.</li>
         </ul>
         <p>
@@ -102,6 +109,15 @@ const sections = [
           majors each job fits and which skills it names, which helps sort jobs by best fit. Only the job post is
           sent (its title, company, and description, the same words anyone can read on the job site). Nothing
           about you is sent: matching jobs to your profile happens on our own server.
+        </p>
+        {/* (2026-12-05) employer listings go to the same tagging, but only once approved
+            (backend/src/ai-tags.ts only reads open listings) */}
+        <p>
+          <strong>Listings employers post here</strong> are tagged the same way, once a reviewer has approved
+          them: the listing's words (like its title, company name, and description) are sent to Gemini. Nothing
+          else from an employer account is sent (not the contact name, email, or phone number). Because we use
+          Gemini's free service, Google may use those words to improve its products, the same as for every
+          public job post.
         </p>
         <p>
           <strong>"Search the web"</strong> on Opportunities is the one time words of yours go to an AI, and only
@@ -137,14 +153,27 @@ const sections = [
         <h3>Job listings</h3>
         <p>
           The jobs on Opportunities come from employers' public job boards (Greenhouse, Lever, Ashby, SmartRecruiters, and Workable), public lists (USAJOBS, the National Science Foundation's ETAP, precollege-finder, and the SimplifyJobs, vanshb03, CO0Oper, and SpeedyApply lists on GitHub), and job search services (JSearch and Adzuna).
-          Our server downloads those listings; it doesn't send them anything about you. When you press Apply,
-          you go to the employer's own site, and their privacy policy applies there.
+          Our server downloads those listings; it doesn't send them anything about you. Employers can also post
+          listings on ScoutSearch themselves, and a person on our team checks each one before students see it.
+          When you press Apply, you go to the employer's own site or form, and their privacy policy applies there.
         </p>
+        {/* The promise to students. Employer accounts (2026-12-05) don't change it: there's no
+            route that gives an employer anything about a student. Before ANY count of saves,
+            views, or Apply presses is shown to employers, this paragraph has to change first */}
         <p>
-          <strong>Nothing you save is shown to other people.</strong> Other people on ScoutSearch (employers
-          included) can't see your profile, your tracker, or your resume. We'd only share information if the law
-          requires it, for example a valid court order.
+          <strong>Nothing you save is shown to other people, and employers never learn who you are from
+          us.</strong> Other people on ScoutSearch, employers included, can't see your profile, your tracker, or
+          your resumes. We never tell an employer which students looked at, saved, or applied to their listings.
+          When you apply, you do it on the employer's own site or form, and only what you send there reaches
+          them. We'd only share information if the law requires it, for example a valid court order.
         </p>
+        {/* (2026-12-05) who sees what an employer account gives us (decision D12) */}
+        <h3>Employer accounts</h3>
+        <ul>
+          <li><strong>Our reviewers</strong> (people on the ScoutSearch team) see everything in an employer account, including the email address it logs in with, so they can check that the organization is real.</li>
+          <li><strong>Students and the public</strong> see your approved listings and, from your company profile, only: your organization's name, that it's verified, your website's address (like bakery.com), the description, and the headquarters.</li>
+          <li><strong>Never shown publicly:</strong> the contact name, business email, phone number, and the email address your account logs in with.</li>
+        </ul>
         <p>
           ScoutSearch used to have a Feed, where students could post, comment, like posts, and follow each other.
           It was taken out in November 2026, and everything posted there (posts, comments, likes, and follows)
@@ -173,6 +202,10 @@ const sections = [
     body: (
       <ul>
         <li>Your account, profile, tracker, and resumes: until you delete them or your account. Deleting your account removes all of them from our database right away.</li>
+        {/* (2026-12-05) employer accounts. The review record is the admin_actions table:
+            its account link is cleared on delete, but the name and note stay */}
+        <li>An employer account's company profile and listings: until the account is deleted. Deleting it removes the company profile and every listing it posted, right away.</li>
+        <li>Our reviewers' records: when a reviewer checks an employer or a listing, we keep what they decided, when, and any note, with the organization's or listing's name. These stay after an account is deleted (no longer linked to it), so we can show who decided what. They never include contact details, and we'll delete them if you ask (see "Contact us").</li>
         <li>Hosting logs: for as long as each hosting company keeps them (see their privacy policies above).</li>
         <li>What's saved in your browser: until you log out, delete your account, or clear this site's data (the <Link to="/cookie-policy">Cookie Policy</Link> says which is which).</li>
       </ul>
@@ -216,7 +249,8 @@ const sections = [
         <p>
           ScoutSearch is for students {legal.minimumAge} and older. It isn't meant for children under{" "}
           {legal.minimumAge}, and we don't knowingly collect their information. If you think a child under{" "}
-          {legal.minimumAge} has made an account, contact us (<ContactEmail />) and we'll delete it.
+          {legal.minimumAge} has made an account, contact us (<ContactEmail />) and we'll delete it. Employer
+          accounts are only for adults (18 or older).
         </p>
         <Review>COPPA (children under 13), and state laws with extra rules for teenagers' information, since many users are in high school.</Review>
       </>
@@ -229,9 +263,9 @@ const sections = [
       <>
         <p>You can do most of this yourself, right away, on the <Link to="/settings#privacy">Settings page (Privacy &amp; data)</Link>:</p>
         <ul>
-          <li><strong>See and take your information:</strong> "Download my data" gives you a file with everything saved with your account.</li>
-          <li><strong>Delete it:</strong> "Delete my account" deletes your account, profile, tracker, and resumes.</li>
-          <li><strong>Correct it:</strong> change your profile (on My info), resumes, and tracker any time. To change your account's email, contact us.</li>
+          <li><strong>See and take your information:</strong> "Download my data" gives you a file with everything saved with your account (for an employer account, that includes the company profile).</li>
+          <li><strong>Delete it:</strong> "Delete my account" deletes your account, profile, tracker, and resumes (for an employer account: the company profile and its listings too).</li>
+          <li><strong>Correct it:</strong> change your profile (on My info), resumes, and tracker any time. To change your account's email, contact us. Employers can change their company profile, except that once we've verified an organization, only we can change its name, website, and description: contact us.</li>
         </ul>
         <p>
           For anything else (for example, if you can't log in, you object to how we use your information, or
@@ -249,7 +283,8 @@ const sections = [
       <>
         <p>
           The information we collect is described in "What we collect": identifiers (like your email),
-          education and work details you put in your resume, and hosting logs. We don't sell or share personal
+          education and work details you put in your resume, hosting logs, and, for employer accounts,
+          business details and contact information. We don't sell or share personal
           information (as the California Consumer Privacy Act defines those words), and we don't use sensitive
           personal information for anything beyond running the site. You have the right to know, delete, and
           correct your information (see "Your rights"), and to not be treated differently for asking.

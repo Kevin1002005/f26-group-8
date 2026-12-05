@@ -40,6 +40,9 @@ import { markLoggedIn } from '../login-status.js';
 // supabase is our one shared connection to Supabase (supabase.js).
 // The Log in form, the reset form, and the Google button all use it
 import { supabase } from '../supabase.js';
+// rememberSignupChoice saves "I signed up as an employer" with the login, for
+// Google sign-ups (data/my-account.js, see the useEffect below)
+import { rememberSignupChoice } from '../data/my-account.js';
 
 // The words typed after "Log in to find" at the top of the page. It types
 // through them once and stops on the last one. (This list lives outside
@@ -92,27 +95,42 @@ function isFirstLogin(user, fromSavedLogin) {
     return Math.abs(login - start) < 60000;
 }
 
-// Where to go after logging in: a brand-new account goes straight to the
-// welcome guide (pages/Welcome.jsx), to fill in its profile before anything
-// else, and everyone else goes to Opportunities, the home page.
+// The "?next=" part of the address, but only if it's one of the two words this
+// page knows ('welcome' or 'employer'), so nobody can make a link that sends
+// people somewhere else. '' when there's none
+function nextWord() {
+    const next = new URLSearchParams(window.location.search).get('next');
+    return next === 'welcome' || next === 'employer' ? next : '';
+}
+
+// Where to go after logging in: a brand-new account goes straight to its
+// welcome guide, to set up before anything else: the student guide
+// (pages/Welcome.jsx), or the employer setup (pages/employer/EmployerSetup.jsx)
+// for people who picked Employer on Sign up. Everyone else goes to /home, which
+// sends each kind of account to its own home page (App.jsx): Opportunities for
+// students, /employer for employers.
 // It's brand new when:
-// - the address ends in ?next=welcome: the "confirm your email" link from Sign
-//   up does (Signup.jsx). That one counts even after the link itself didn't work,
-//   like when it's opened on a phone and you log in there with your password.
-//   Only the word "welcome" is used, so nobody can make a link that sends
-//   people somewhere else
+// - the address ends in ?next=welcome or ?next=employer: the "confirm your email"
+//   link from Sign up does (Signup.jsx), and so does the Google button there
+//   (?next=employer, for employers). That counts even after the link itself didn't
+//   work, like when it's opened on a phone and you log in there with your password
 // - or it's the account's first login (isFirstLogin above), which covers
-//   signing up with Google: it has no confirm email
+//   signing up with Google: it has no confirm email. Then what you picked on Sign
+//   up (signup_as, saved with the login) says which guide
 // (Before, new accounts landed on Opportunities and only got sent to the guide
 // once our server answered, which can take a minute when it's waking up.
-// RequireLogin.jsx still does that for anyone these two miss. And if someone
-// who already did the guide gets sent there, the guide sends them on to
-// Opportunities once the server answers, see Welcome.jsx)
+// RequireLogin.jsx still does that for anyone these miss. And if someone
+// who already did the guide gets sent there, the guide sends them on
+// once the server answers, see Welcome.jsx and EmployerSetup.jsx)
 // fromSavedLogin: see isFirstLogin above
 function pageAfterLogin(user, fromSavedLogin) {
-    const next = new URLSearchParams(window.location.search).get('next');
-    if (next === 'welcome' || isFirstLogin(user, fromSavedLogin)) return '/welcome';
-    return '/discovery';
+    const next = nextWord();
+    if (next === 'employer') return '/employer/setup';
+    if (next === 'welcome') return '/welcome';
+    if (isFirstLogin(user, fromSavedLogin)) {
+        return user?.user_metadata?.signup_as === 'employer' ? '/employer/setup' : '/welcome';
+    }
+    return '/home';
 }
 
 function Login() {
@@ -130,7 +148,7 @@ function Login() {
     // It starts as {} (nothing wrong yet). An empty message '' means that box is fine
     const [errors, setErrors] = useState({});
 
-    // navigate('/discovery') // Sends the user to Opportunities (the home page) after logging in
+    // navigate('/home') // Sends the user to their home page after logging in
     const navigate = useNavigate();
 
     // What's typed in the Email box. The Log in form and the reset form share
@@ -181,7 +199,7 @@ function Login() {
     // Importing supabase.js above is enough for Supabase to see that code and
     // swap it for a real login. getSession() waits for that swap to finish,
     // then tells us if someone is logged in. If they are, go to the welcome
-    // guide (a brand-new account) or Opportunities (see pageAfterLogin above).
+    // guide (a brand-new account) or your home page (see pageAfterLogin above).
     // (This also sends people who are already logged in straight there.)
     useEffect(() => {
         // supabase is null when .env.local is missing (see supabase.js), so skip this
@@ -195,6 +213,11 @@ function Login() {
                 // The id says WHO is logged in (login-status.js uses it to keep
                 // each person's resume and tracker apart)
                 markLoggedIn(data.session.user.id);
+                // Coming back from Google after picking Employer on Sign up:
+                // Google doesn't carry that choice, so save it with the login now.
+                // Then it's still known if you leave before finishing the
+                // employer setup and log in again later (data/my-account.js)
+                if (nextWord() === 'employer') rememberSignupChoice('employer');
                 // replace: swaps Log in out of the browser's history. Otherwise
                 // Back from Opportunities would open Log in, which would see the
                 // login and push you forward again, so Back could never get past it
@@ -219,11 +242,14 @@ function Login() {
         }
         // This leaves our site and goes to Google's sign-in page.
         // redirectTo is where Google sends you back afterward: this Log in
-        // page, so the useEffect above can finish logging you in.
+        // page, so the useEffect above can finish logging you in. If this page
+        // was opened with ?next=welcome or ?next=employer (a "confirm your email"
+        // link that didn't work), it's kept, so you still land on your guide.
         // window.location.origin is the start of our address (http://localhost:5173)
+        const next = nextWord();
         const { error } = await supabase.auth.signInWithOAuth({
             provider: 'google',
-            options: { redirectTo: window.location.origin + '/login' },
+            options: { redirectTo: window.location.origin + '/login' + (next ? '?next=' + next : '') },
         });
         // An error here means Supabase isn't set up right (for example, the
         // keys in .env.local are missing). The real reason goes to the console (F12)
@@ -310,8 +336,8 @@ function Login() {
         // It worked. Remember who's logged in, so the About page shows your
         // circle and a Home button instead of "Log in" and "Sign up"
         markLoggedIn(data.user.id);
-        // Go to the welcome guide (a brand-new account) or Opportunities, the
-        // home page (see pageAfterLogin above).
+        // Go to the welcome guide (a brand-new account) or your home page
+        // (see pageAfterLogin above).
         // replace: same reason as in the useEffect above (Back isn't trapped)
         // (false: this login just happened, so its times are fresh from Supabase)
         navigate(pageAfterLogin(data.user, false), { replace: true });
@@ -628,9 +654,10 @@ function Login() {
                     "Back to Log in" button is already in the box */}
                 {view === 'login' && (
                     // For people who don't have an account yet. It fades
-                    // smoothly to the Sign up page
+                    // smoothly to the Sign up page (with Employer already picked,
+                    // if this page was opened for an employer: ?next=employer)
                     <p className="signup-switch" key="login">
-                        New to ScoutSearch? <SmoothLink to="/signup">Sign up</SmoothLink>
+                        New to ScoutSearch? <SmoothLink to={nextWord() === 'employer' ? '/signup?as=employer' : '/signup'}>Sign up</SmoothLink>
                     </p>
                 )}
                 {view === 'forgot' && (

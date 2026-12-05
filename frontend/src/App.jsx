@@ -14,6 +14,9 @@ import { lazy, Suspense, useEffect } from "react";
 // RequireLogin sends logged-out visitors to the Log in page (components/RequireLogin.jsx).
 // It's tiny, so it loads right away like About.
 import RequireLogin from "./components/RequireLogin.jsx";
+// What kind of account is logged in (student, employer, admin), and where each
+// kind starts (data/my-account.js). RoleHome, below, uses them for /home
+import { homePageFor, useMyAccount, useSignupChoice } from "./data/my-account.js";
 // ErrorBoundary shows a "Something went wrong" page instead of a blank one if
 // a page breaks (components/ErrorBoundary.jsx). It loads right away on
 // purpose: it has to work even when a page's file can't be downloaded.
@@ -43,6 +46,12 @@ const NotFound = lazy(() => import("./pages/NotFound.jsx"));
 const DataPolicy = lazy(() => import("./pages/DataPolicy.jsx"));
 const StoragePolicy = lazy(() => import("./pages/StoragePolicy.jsx"));
 const TermsOfService = lazy(() => import("./pages/TermsOfService.jsx"));
+// The employer pages live in their own folder, pages/employer/:
+// the setup page (an employer's welcome guide), the frame around every
+// /employer page (the section menu and the status banner), and the company profile
+const EmployerSetup = lazy(() => import("./pages/employer/EmployerSetup.jsx"));
+const EmployerLayout = lazy(() => import("./pages/employer/EmployerLayout.jsx"));
+const CompanyProfile = lazy(() => import("./pages/employer/CompanyProfile.jsx"));
 
 // The path of the page PageChange last handled, like "/discovery". null until
 // the first page opens. Only the path counts: jumping to a section of the
@@ -99,6 +108,36 @@ function ToMyInfo() {
   return <Navigate to={{ pathname: "/my-info", hash: location.hash }} replace />;
 }
 
+// /home sends each kind of account to its own home page (homePageFor in
+// data/my-account.js): students to Opportunities, employers to /employer, and
+// admins to /admin. Log in sends you here, so it works for every kind of account.
+// Someone who picked Employer on Sign up but hasn't finished setting it up
+// goes to the employer setup instead.
+function RoleHome() {
+  const account = useMyAccount();
+  const signupChoice = useSignupChoice();
+
+  // Still waiting for the server (and this browser doesn't remember the
+  // answer), or still reading the Sign up choice: say so. role="status" makes
+  // screen readers read it out (WCAG). (Its look is in index.css, under
+  // "Employer pages: checking your account")
+  const roleUnknown = account.role === null && account.state === "loading";
+  const mightBeSettingUp = account.role !== "employer" && account.role !== "admin";
+  if (roleUnknown || (mightBeSettingUp && signupChoice === null)) {
+    return (
+      <main className="account-check-page">
+        <p role="status" className="account-check-message">Checking your account...</p>
+      </main>
+    );
+  }
+  if (mightBeSettingUp && signupChoice === "employer") {
+    return <Navigate to="/employer/setup" replace />;
+  }
+  // (account.role is null only if the server can't be reached and this browser
+  // doesn't remember it: then Opportunities, like before /home existed)
+  return <Navigate to={homePageFor(account.role)} replace />;
+}
+
 // A "component" is a function that returns what should appear on the screen.
 function App() {
   // The current address. key={location.pathname} gives the ErrorBoundary a
@@ -142,17 +181,30 @@ function App() {
               share a link like /discovery?level=high-school. Guests get the
               public job list without the parts that need an account (see
               Discovery.jsx). allowGuests lets them in; logged-in students
-              still go through the welcome guide first, like everywhere else */}
+              still go through the welcome guide first, like everywhere else.
+              Every kind of account can open it (employers and admins see it
+              the way a guest does, see Discovery.jsx) */}
           <Route element={<RequireLogin allowGuests />}>
             <Route path="/discovery" element={<Discovery />} />
           </Route>
 
           {/* Every page inside here needs you to be logged in. A Route with no
               "path" doesn't change the web address; it just puts RequireLogin in
-              front of all the pages inside it. Logged out? It sends you to /login */}
+              front of all the pages inside it. Logged out? It sends you to /login.
+              These two are for every kind of account */}
           <Route element={<RequireLogin />}>
-            {/* yoursite.com/welcome shows the welcome guide. New accounts are
-                sent here first (see RequireLogin.jsx) */}
+            {/* yoursite.com/home sends you to your own home page (RoleHome,
+                above). Log in goes here */}
+            <Route path="/home" element={<RoleHome />} />
+            {/* yoursite.com/settings shows the Settings page */}
+            <Route path="/settings" element={<Settings />} />
+          </Route>
+
+          {/* The student pages. only={["student"]}: an employer or admin who
+              opens one is sent to their own home page instead (RequireLogin.jsx) */}
+          <Route element={<RequireLogin only={["student"]} />}>
+            {/* yoursite.com/welcome shows the welcome guide. New student accounts
+                are sent here first (see RequireLogin.jsx) */}
             <Route path="/welcome" element={<Welcome />} />
             {/* yoursite.com/my-info shows the My info page (EditProfile.jsx):
                 your details, which only you see */}
@@ -163,10 +215,29 @@ function App() {
                 not found", except /profile and /editprofile, see ToMyInfo) */}
             {/* yoursite.com/applications shows the Application tracker page */}
             <Route path="/applications" element={<ApplicationTracker />} />
-            {/* yoursite.com/settings shows the Settings page */}
-            <Route path="/settings" element={<Settings />} />
             {/* yoursite.com/resume shows the Resume builder */}
             <Route path="/resume" element={<ResumeBuilder />} />
+          </Route>
+
+          {/* yoursite.com/employer/setup: the employer setup (an employer's welcome
+              guide). Students open it to turn their account into an employer
+              account, and an employer whose organization wasn't verified opens
+              it to ask again. (An employer who's already set up is sent on to
+              /employer by the page itself) */}
+          <Route element={<RequireLogin only={["student", "employer"]} />}>
+            <Route path="/employer/setup" element={<EmployerSetup />} />
+          </Route>
+
+          {/* The employer pages, only for employer accounts. EmployerLayout is
+              the frame around all of them (the section menu and the status
+              banner), and the page inside it changes with the address:
+                /employer           Getting started (drawn by EmployerLayout itself)
+                /employer/company   the Company profile
+              (/admin, for the ScoutSearch team, comes with the admin page) */}
+          <Route element={<RequireLogin only={["employer"]} />}>
+            <Route path="/employer" element={<EmployerLayout />}>
+              <Route path="company" element={<CompanyProfile />} />
+            </Route>
           </Route>
 
           {/* The old addresses of My info (/editprofile) and of the public

@@ -6,6 +6,7 @@ import resumesRouter from './resumes.js';
 import accountRouter from './account.js';
 import studentProfileRouter from './student-profile.js';
 import webSearchRouter from './web-search.js';
+import employerRouter from './employer.js';
 
 const app: Express = express();
 // by default Express adds "X-Powered-By: Express" to every answer, which tells attackers
@@ -73,6 +74,10 @@ app.use('/api/account', accountRouter);
 
 // "Search the web" on Opportunities: an AI looks for more internships on the web (web-search.ts)
 app.use('/api/web-search', webSearchRouter);
+
+// the employer portal (employer.ts): an employer's company profile, and later their listings.
+// Logged-in employer accounts only (the router checks that itself, for every route in it)
+app.use('/api/employer', employerRouter);
 
 // catch-all error handler: has to come after all the routes so it catches their errors.
 // Express knows this is an error handler because it takes 4 arguments (err comes first),

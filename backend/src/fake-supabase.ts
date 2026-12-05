@@ -1,4 +1,5 @@
-// A FAKE Supabase, only for tests (routes.test.ts). The real app never imports this file.
+// A FAKE Supabase, only for tests (routes.test.ts, employer.test.ts, job-cache.test.ts). The real
+// app never imports this file.
 //
 // Why: the route tests need a database, but the real Supabase project is shared by the whole
 // team (and the live site), so tests must never write to it. This is a tiny web server on
@@ -7,18 +8,27 @@
 // without knowing the difference.
 //
 // It only knows the little bit of Supabase our routes use:
-//   /auth/v1/user          "is this login token real?" (what authenticateToken's getClaims asks)
-//   /rest/v1/<table>       select / insert / update / delete, with eq, neq, in, is, lt, gte filters,
-//                          order, limit, offset, a row count, and .single()
-// and a few of the database's own rules (defaults, unique ids, foreign keys, and the checks in
-// backend/sql/jobs.sql), with the same error codes Postgres gives (23505, 23503, 23514).
+//   /auth/v1/user               "is this login token real?" (what authenticateToken's getClaims asks)
+//   /auth/v1/admin/users/<id>   DELETE: deletes an account (Delete my account, account.ts)
+//   /rest/v1/<table>            select / insert / upsert / update / delete, with the filters eq, neq,
+//                               in, is, lt, lte, gt, gte, like, ilike, not.<any of them>, and "or" /
+//                               "and" groups (nested too), order, limit, offset, a row count, .single()
+//   /rest/v1/rpc/<function>     a database function: a test says what it does with registerRpc
+// and a few of the database's own rules (defaults, unique ids, foreign keys and what happens to the
+// rows that point at a deleted one, the checks in backend/sql/, and the employer portal's triggers
+// in employer-portal.sql), with the same error codes Postgres gives (23505, 23503, 23514...).
+// It's a stand-in, not the real thing: the QA harness runs the real SQL (scratchpad stack.mjs).
+// When a route needs something new from the database, add it here AND check it there.
 import http from 'node:http';
 import { randomUUID } from 'node:crypto';
 
 type Row = Record<string, unknown>;
 
-// the "database": one list of rows per table
-export const tables: Record<string, Row[]> = { profiles: [], jobs: [] };
+// the "database": one list of rows per table. (Tables a test uses that aren't listed here, like
+// applications, are made the first time they're used, with no rules)
+export const tables: Record<string, Row[]> = {
+  profiles: [], jobs: [], employer_profiles: [], job_reports: [], admin_actions: [], job_apply_presses: [],
+};
 
 // the ids that exist in auth.users (Supabase's own list of accounts). profiles.id must be one of
 // these (the foreign key in profiles.sql). Delete an id here to fake a deleted account
@@ -27,8 +37,13 @@ export const authUsers = new Set<string>();
 // login token -> who it belongs to. A token that isn't in here is refused, like an expired one
 const tokens = new Map<string, { id: string; email: string | null }>();
 
-// tables that answer every request with a 500, to test what a route does when the database fails
+// tables that answer every request with a 500, to test what a route does when the database fails.
+// 'auth.admin' makes deleting an account fail the same way
 export const brokenTables = new Set<string>();
+
+// columns to pretend don't exist yet, as 'table.column' (e.g. 'jobs.department'): to test new code
+// against a database where a .sql file hasn't been run yet (the real one answers 42703 then)
+export const missingColumns = new Set<string>();
 
 // profile ids where "another tab" adds the profile right after our route looked for it.
 // This fakes two first visits at the same moment (plans.md S4d)
@@ -43,7 +58,7 @@ export const reads: Record<string, number> = {};
 export const afterNextRead: Record<string, () => void> = {};
 
 // the same, but right after the next update (PATCH) of a table, whether or not it changed a row:
-// to fake something changing between a route's update and its next question (routes.test.ts)
+// to fake something changing between a route's update and its next question
 export const afterNextWrite: Record<string, () => void> = {};
 
 // while a table has a promise here, answers to reads of it wait until the promise resolves:
@@ -55,6 +70,27 @@ export const holdReads: Record<string, Promise<void>> = {};
 export const inFlight: Record<string, number> = {};
 export const mostInFlight: Record<string, number> = {};
 
+// ---------- database functions (supabase.rpc) ----------
+// The real ones are in backend/sql (set_employer_status, review_job, count_apply_press...). The fake
+// doesn't run SQL, so a test says what each one does:
+//   registerRpc('set_employer_status', (args) => { ...change tables...; return 2; })
+// args is what the route sent ({ target_id, new_status, ... }). Return the function's answer
+// (undefined for a function that "returns void"), or throw rpcError('23514', 'message') to fake the
+// function stopping with an error (the route gets { error: { code, message } }).
+// Every call is written down in rpcCalls, so a test can check what a route asked for.
+// resetFake forgets the handlers, so register them inside each test (or in a beforeEach after it)
+export type RpcHandler = (args: Row) => unknown;
+const rpcHandlers = new Map<string, RpcHandler>();
+export const rpcCalls: { name: string; args: Row }[] = [];
+export function registerRpc(name: string, handler: RpcHandler) {
+  rpcHandlers.set(name, handler);
+}
+// an error a handler can throw: what Postgres sends back when a function stops with "raise exception"
+// (P0001), or refuses something (e.g. 23514 from a check). status is the HTTP status PostgREST uses
+export function rpcError(code: string, message: string, status = 400) {
+  return Object.assign(new Error(message), { fakeDbError: { status, code, message } as DbError });
+}
+
 // empties everything between tests
 export function resetFake() {
   for (const name of Object.keys(tables)) tables[name] = [];
@@ -64,7 +100,11 @@ export function resetFake() {
   authUsers.clear();
   tokens.clear();
   brokenTables.clear();
+  missingColumns.clear();
   profileRaces.clear();
+  rpcHandlers.clear();
+  rpcCalls.length = 0;
+  nextActionId = 1;
 }
 
 // a made-up login token that looks like a real Supabase one (header.payload.signature).
@@ -98,95 +138,69 @@ export function newUser(email: string | null = 'someone@example.com') {
 }
 
 // puts a profile row straight into the fake table, with the same defaults as profiles.sql + roles.sql
+// + employer-portal.sql. Like the real trigger, employer_status follows the role and employer_verified:
+// addProfile(id, { role: 'employer', employer_verified: true }) is a verified employer, and
+// { role: 'employer', employer_status: 'suspended' } a suspended one
 export function addProfile(id: string, fields: Row = {}) {
-  const row = { ...profileDefaults(), id, email: null, ...fields };
+  const row = keepEmployerStatus(null, { ...profileDefaults(), id, email: null, ...fields });
   tables.profiles!.push(row);
   return row;
 }
 
+// puts a row straight into any table, with that table's defaults (and, for profiles, the trigger
+// above), but none of the checks: for setting up a test quickly. Gives back the row
+export function addRow(table: string, fields: Row = {}) {
+  let row = { ...(DEFAULTS[table]?.() ?? {}), ...fields };
+  if (table === 'profiles') row = keepEmployerStatus(null, row);
+  (tables[table] ?? (tables[table] = [])).push(row);
+  return row;
+}
+
+const now = () => new Date().toISOString();
+
 function profileDefaults(): Row {
   return {
-    username: null, display_name: null, avatar_url: null, created_at: new Date().toISOString(),
+    username: null, display_name: null, avatar_url: null, created_at: now(),
     role: 'student', company_name: null, employer_verified: false,
+    // employer-portal.sql step 1
+    employer_status: null, employer_note: null, employer_requested_at: null, employer_reviewed_at: null,
   };
 }
 
 function jobDefaults(): Row {
-  const now = new Date().toISOString();
   return {
     id: randomUUID(), location: null, setting: null, paid: null, pay_text: null, deadline: null,
-    description: null, requirements: [], apply_url: null, posted_by: null, created_at: now,
-    posted_at: now, external_id: null, status: 'pending', last_seen_at: null,
+    description: null, requirements: [], apply_url: null, posted_by: null, created_at: now(),
+    posted_at: now(), external_id: null, status: 'pending', last_seen_at: null,
+    // employer-portal.sql step 3: the listing fields
+    department: null, responsibilities: [], skills: [], employment_type: null, start_date: null, end_date: null,
+    pay_min: null, pay_max: null, pay_period: null, benefits: [], coop_term: null, duration_weeks: null,
+    eligible_majors: [], eligible_years: [], min_age: null, min_experience_years: null, schedule: null,
+    apply_instructions: null, required_documents: [],
+    // step 4: review
+    version: 1, approved_version: null, submitted_at: null, edited_at: null, approved_at: null,
+    reviewed_at: null, reviewed_by: null, review_note: null,
   };
 }
 
-// a Postgres-style error: what PostgREST sends back when the database refuses something
-type DbError = { status: number; code: string; message: string };
-const dbError = (status: number, code: string, message: string): DbError => ({ status, code, message });
+// admin_actions.id is "generated always as identity": 1, 2, 3...
+let nextActionId = 1;
 
-// the rules the real tables have (profiles.sql, roles.sql, jobs.sql). Gives back an error, or null
-const NOT_FOR_OUR_STUDENTS = /\b(ph\.?\s?d|doctoral|postdoctoral|post-?docs?|master['’]?s|mba|graduate|grad)\b/i;
-function checkRow(table: string, row: Row): DbError | null {
-  // Postgres can't store the "null" character \u0000, or half of an emoji (a lone surrogate),
-  // in a text column: 22P05 (in text[] lists too)
-  const texts = Object.values(row).flatMap((value) => Array.isArray(value) ? value : [value]);
-  if (texts.some((value) => typeof value === 'string' && (value.includes('\u0000') || !value.isWellFormed()))) {
-    return dbError(400, '22P05', 'unsupported Unicode escape sequence');
-  }
-  if (table === 'profiles') {
-    if (!['student', 'employer', 'admin'].includes(row.role as string)) return dbError(400, '23514', 'profiles_role_check');
-  }
-  if (table === 'jobs') {
-    if (typeof row.title !== 'string' || typeof row.organization !== 'string') return dbError(400, '23502', 'null value in a not-null column');
-    if (!['internship', 'co-op', 'research', 'program'].includes(row.type as string)) return dbError(400, '23514', 'jobs_type_check');
-    if (!['high-school', 'college', 'both'].includes(row.level as string)) return dbError(400, '23514', 'jobs_level_check');
-    if (row.setting !== null && !['remote', 'hybrid', 'on-site'].includes(row.setting as string)) return dbError(400, '23514', 'jobs_setting_check');
-    if (!['pending', 'open', 'closed'].includes(row.status as string)) return dbError(400, '23514', 'jobs_status_check');
-    if (row.apply_url !== null && !/^https?:\/\//i.test(row.apply_url as string)) return dbError(400, '23514', 'jobs_apply_url_is_web_link');
-    if (NOT_FOR_OUR_STUDENTS.test(row.title)) return dbError(400, '23514', 'jobs_title_for_our_students');
-    const employerOk = row.source === 'employer' && row.posted_by !== null && row.external_id === null;
-    const outsideOk = row.source !== 'employer' && row.posted_by === null && row.external_id !== null && row.apply_url !== null;
-    if (!employerOk && !outsideOk) return dbError(400, '23514', 'jobs_check');
-    if (row.posted_by !== null && !tables.profiles!.some((p) => p.id === row.posted_by)) return dbError(409, '23503', 'jobs_posted_by_fkey');
-  }
-  return null;
-}
-
-// does a row pass one filter from the address, like  status=eq.open  or  id=in.(a,b)?
-// "or" is special:  or=(deadline.is.null,deadline.gte.2026-11-30)  passes if any part does
-function passes(row: Row, column: string, expression: string): boolean {
-  if (column === 'or') return orParts(expression).some(({ column: c, expression: e }) => passes(row, c, e));
-  const dot = expression.indexOf('.');
-  const op = expression.slice(0, dot);
-  const value = expression.slice(dot + 1);
-  const cell = row[column];
-  const text = cell === null || cell === undefined ? null : String(cell);
-  switch (op) {
-    case 'eq': return text === value;
-    // like Postgres: a null cell is never "not equal" to anything (null <> 'x' isn't true)
-    case 'neq': return text !== null && text !== value;
-    case 'in': return value.replace(/^\(|\)$/g, '').split(',').includes(text ?? '');
-    case 'is': return value === 'null' ? cell === null || cell === undefined : text === value;
-    case 'lt': return text !== null && text < value;
-    case 'gte': return text !== null && text >= value;
-    // ilike: * or % is "anything", and upper/lower case doesn't matter
-    case 'ilike': {
-      if (text === null) return false;
-      const pattern = value.split(/[*%]/).map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*');
-      return new RegExp(`^${pattern}$`, 'is').test(text);
-    }
-    default: throw new Error(`fake-supabase doesn't know the filter "${op}" (add it)`);
-  }
-}
-
-// the parts of an "or" filter: "(a.is.null,b.gte.2026-01-01)" -> [{ column: 'a', expression: 'is.null' }, ...]
-// (good enough for our routes: they never put a comma inside a value)
-function orParts(expression: string) {
-  return expression.replace(/^\(|\)$/g, '').split(',').map((part) => {
-    const dot = part.indexOf('.');
-    return { column: part.slice(0, dot), expression: part.slice(dot + 1) };
-  });
-}
+// each table's defaults (the "default ..." in its create table), for a new row
+const DEFAULTS: Record<string, () => Row> = {
+  profiles: profileDefaults,
+  jobs: jobDefaults,
+  employer_profiles: () => ({
+    website: null, industry: null, description: null, company_size: null, headquarters: null,
+    contact_name: null, business_email: null, contact_phone: null, attested_at: null, created_at: now(), updated_at: now(),
+  }),
+  job_reports: () => ({ id: randomUUID(), details: null, created_at: now(), resolved_at: null, resolved_by: null, resolution: null }),
+  admin_actions: () => ({
+    id: nextActionId++, admin_id: null, employer_id: null, job_id: null, report_id: null, job_version: null,
+    label: null, note: null, created_at: now(),
+  }),
+  job_apply_presses: () => ({ presses: 0 }),
+};
 
 // the columns each fake table has (the same as the real ones in backend/sql/). A route that asks
 // for any other column gets the same 400 error (42703) the real database gives, so a typo, or a
@@ -195,11 +209,374 @@ const COLUMNS: Record<string, string[]> = {
   profiles: ['id', 'email', ...Object.keys(profileDefaults())],
   // (ai_*: jobs.sql step 8)
   jobs: ['title', 'organization', 'type', 'level', 'source', 'ai_majors', 'ai_skills', 'ai_tagged_at', ...Object.keys(jobDefaults())],
+  employer_profiles: ['employer_id', ...Object.keys(DEFAULTS.employer_profiles!())],
+  job_reports: ['job_id', 'job_title', 'organization', 'reporter_id', 'reason', ...Object.keys(DEFAULTS.job_reports!())],
+  admin_actions: ['action', 'id', 'admin_id', 'employer_id', 'job_id', 'report_id', 'job_version', 'label', 'note', 'created_at'],
+  job_apply_presses: ['job_id', 'week', 'presses'],
 };
 function unknownColumn(table: string, columns: string[]): string | null {
+  const gone = columns.find((column) => missingColumns.has(`${table}.${column}`));
+  if (gone) return gone;
   const known = COLUMNS[table];
   if (!known) return null;
   return columns.find((column) => !known.includes(column)) ?? null;
+}
+
+// the unique rules of each table. The first one is the primary key (what an upsert matches on
+// when the route doesn't say). Postgres never counts two nulls as the same, so a row with a null
+// in one of the columns never clashes
+const UNIQUE: Record<string, string[][]> = {
+  profiles: [['id']],
+  jobs: [['id'], ['source', 'external_id']],
+  employer_profiles: [['employer_id']],
+  job_reports: [['id'], ['job_id', 'reporter_id']],
+  admin_actions: [['id']],
+  job_apply_presses: [['job_id', 'week']],
+};
+const sameKey = (a: Row, b: Row, columns: string[]) =>
+  columns.every((column) => a[column] !== null && a[column] !== undefined && String(a[column]) === String(b[column]));
+
+// the foreign keys: [table, column, the table it points at, what happens when that row is deleted].
+// They all point at an id column. (profiles.id -> auth.users is handled on its own: see deleteAccount)
+const REFERENCES: [string, string, string, 'cascade' | 'set null'][] = [
+  ['employer_profiles', 'employer_id', 'profiles', 'cascade'],
+  ['jobs', 'posted_by', 'profiles', 'cascade'],
+  ['jobs', 'reviewed_by', 'profiles', 'set null'],
+  ['job_reports', 'reporter_id', 'profiles', 'cascade'],
+  ['job_reports', 'resolved_by', 'profiles', 'set null'],
+  ['job_reports', 'job_id', 'jobs', 'set null'],
+  ['admin_actions', 'admin_id', 'profiles', 'set null'],
+  ['admin_actions', 'employer_id', 'profiles', 'set null'],
+  ['admin_actions', 'job_id', 'jobs', 'set null'],
+  ['admin_actions', 'report_id', 'job_reports', 'set null'],
+  ['job_apply_presses', 'job_id', 'jobs', 'cascade'],
+  ['applications', 'job_id', 'jobs', 'set null'],
+];
+
+// a Postgres-style error: what PostgREST sends back when the database refuses something
+type DbError = { status: number; code: string; message: string };
+const dbError = (status: number, code: string, message: string): DbError => ({ status, code, message });
+const refused = (rule: string) => dbError(400, '23514', rule);
+
+// the longest text some columns may hold (char_length: letters, not bytes), from the checks in backend/sql
+const MOST_LETTERS: Record<string, Record<string, number>> = {
+  profiles: { employer_note: 500 },
+  jobs: { department: 100, coop_term: 50, schedule: 200, apply_instructions: 2000, review_note: 500 },
+  employer_profiles: { website: 200, industry: 100, description: 2000, headquarters: 200, contact_name: 100, business_email: 254 },
+  job_reports: { job_title: 300, organization: 300, details: 1000 },
+  admin_actions: { label: 300, note: 500 },
+};
+// a value is in the list (or empty)
+const oneOf = (value: unknown, list: string[]) => value === null || value === undefined || list.includes(value as string);
+// every item of a list is in the allowed list ("<@" in SQL)
+const allIn = (value: unknown, list: string[]) => !Array.isArray(value) || value.every((item) => list.includes(item));
+const between = (value: unknown, low: number, high: number) => value === null || value === undefined || (Number(value) >= low && Number(value) <= high);
+
+// the rules the real tables have (profiles.sql, roles.sql, jobs.sql, employer-portal.sql).
+// Gives back an error, or null
+const NOT_FOR_OUR_STUDENTS = /\b(ph\.?\s?d|doctoral|postdoctoral|post-?docs?|master['’]?s|mba|graduate|grad)\b/i;
+export const JOB_STATUSES = ['draft', 'pending', 'open', 'paused', 'closed', 'rejected'];
+export const EMPLOYER_STATUSES = ['awaiting', 'verified', 'rejected', 'suspended'];
+function checkRow(table: string, row: Row): DbError | null {
+  // Postgres can't store the "null" character \u0000, or half of an emoji (a lone surrogate),
+  // in a text column: 22P05 (in text[] lists too)
+  const texts = Object.values(row).flatMap((value) => Array.isArray(value) ? value : [value]);
+  if (texts.some((value) => typeof value === 'string' && (value.includes('\u0000') || !value.isWellFormed()))) {
+    return dbError(400, '22P05', 'unsupported Unicode escape sequence');
+  }
+  for (const [column, most] of Object.entries(MOST_LETTERS[table] ?? {})) {
+    const value = row[column];
+    if (typeof value === 'string' && Array.from(value).length > most) return refused(`${table}_${column}_check`);
+  }
+  // a foreign key: the row it points at has to exist (23503)
+  for (const [child, column, parent] of REFERENCES) {
+    const value = row[column];
+    if (child !== table || value === null || value === undefined) continue;
+    if (!(tables[parent] ?? []).some((other) => other.id === value)) return dbError(409, '23503', `${table}_${column}_fkey`);
+  }
+
+  if (table === 'profiles') {
+    if (!['student', 'employer', 'admin'].includes(row.role as string)) return refused('profiles_role_check');
+    if (!oneOf(row.employer_status, EMPLOYER_STATUSES)) return refused('profiles_employer_status_check');
+  }
+  if (table === 'jobs') {
+    if (typeof row.title !== 'string' || typeof row.organization !== 'string') return dbError(400, '23502', 'null value in a not-null column');
+    if (!['internship', 'co-op', 'research', 'program'].includes(row.type as string)) return refused('jobs_type_check');
+    if (!['high-school', 'college', 'both'].includes(row.level as string)) return refused('jobs_level_check');
+    if (row.setting !== null && !['remote', 'hybrid', 'on-site'].includes(row.setting as string)) return refused('jobs_setting_check');
+    if (!JOB_STATUSES.includes(row.status as string)) return refused('jobs_status_check');
+    // imported jobs keep the old three statuses
+    if (row.source !== 'employer' && !['pending', 'open', 'closed'].includes(row.status as string)) return refused('jobs_new_statuses_employer_only');
+    // an open employer listing is exactly the version an admin approved
+    if (row.source === 'employer' && row.status === 'open' && row.version !== row.approved_version) return refused('jobs_open_means_approved');
+    if (row.reviewed_by !== null && row.reviewed_by !== undefined && row.reviewed_by === row.posted_by) return refused('jobs_no_self_review');
+    if (row.apply_url !== null && !/^https?:\/\//i.test(row.apply_url as string)) return refused('jobs_apply_url_is_web_link');
+    if (NOT_FOR_OUR_STUDENTS.test(row.title)) return refused('jobs_title_for_our_students');
+    const employerOk = row.source === 'employer' && row.posted_by !== null && row.external_id === null;
+    const outsideOk = row.source !== 'employer' && row.posted_by === null && row.external_id !== null && row.apply_url !== null;
+    if (!employerOk && !outsideOk) return refused('jobs_check');
+    // the listing fields (employer-portal.sql step 3) and their rules (step 5)
+    if (!oneOf(row.employment_type, ['full-time', 'part-time', 'contract'])) return refused('jobs_employment_type_check');
+    if (!oneOf(row.pay_period, ['hour', 'week', 'month', 'year', 'total'])) return refused('jobs_pay_period_check');
+    if (!between(row.duration_weeks, 1, 104)) return refused('jobs_duration_weeks_check');
+    if (!between(row.min_age, 13, 21)) return refused('jobs_min_age_check');
+    if (!between(row.min_experience_years, 0, 15)) return refused('jobs_min_experience_years_check');
+    if (!between(row.pay_min, 0, Infinity) || !between(row.pay_max, -Infinity, 1000000)) return refused('jobs_pay_check');
+    if (!allIn(row.eligible_years, ['grade-9', 'grade-10', 'grade-11', 'grade-12', 'first-year', 'second-year', 'third-year', 'fourth-year', 'fifth-year'])) {
+      return refused('jobs_eligible_years_check');
+    }
+    if (!allIn(row.required_documents, ['resume', 'cover-letter', 'transcript', 'portfolio', 'references', 'writing-sample'])) {
+      return refused('jobs_required_documents_check');
+    }
+    for (const [column, most] of [['responsibilities', 20], ['skills', 30], ['benefits', 20], ['eligible_majors', 40]] as const) {
+      if (Array.isArray(row[column]) && (row[column] as unknown[]).length > most) return refused(`jobs_${column}_check`);
+    }
+    if (row.start_date && row.end_date && String(row.end_date) < String(row.start_date)) return refused('jobs_dates_in_order');
+    const noPay = (row.pay_min === null || row.pay_min === undefined) && (row.pay_max === null || row.pay_max === undefined);
+    if ((row.pay_min != null && row.pay_max != null && Number(row.pay_max) < Number(row.pay_min))
+      || noPay !== (row.pay_period === null || row.pay_period === undefined)) return refused('jobs_pay_range');
+  }
+  if (table === 'employer_profiles') {
+    if (typeof row.employer_id !== 'string') return dbError(400, '23502', 'null value in a not-null column');
+    if (row.website != null && !/^https:\/\//i.test(row.website as string)) return refused('employer_profiles_website_check');
+    if (!oneOf(row.company_size, ['1-10', '11-50', '51-200', '201-500', '501-1000', '1001-5000', '5001+'])) return refused('employer_profiles_company_size_check');
+    if (row.business_email != null && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(row.business_email as string)) return refused('employer_profiles_business_email_check');
+    if (row.contact_phone != null && !/^[0-9+(). -]{7,30}$/.test(row.contact_phone as string)) return refused('employer_profiles_contact_phone_check');
+  }
+  if (table === 'job_reports') {
+    if (typeof row.job_title !== 'string' || typeof row.organization !== 'string' || typeof row.reporter_id !== 'string') {
+      return dbError(400, '23502', 'null value in a not-null column');
+    }
+    if (!['scam', 'asks-for-money', 'asks-for-personal-info', 'not-for-students', 'wrong-details', 'offensive', 'other'].includes(row.reason as string)) {
+      return refused('job_reports_reason_check');
+    }
+    if (!oneOf(row.resolution, ['removed', 'no-problem'])) return refused('job_reports_resolution_check');
+    if ((row.resolved_at == null) !== (row.resolution == null)) return refused('job_reports_check');
+  }
+  if (table === 'admin_actions') {
+    const actions = ['employer-awaiting', 'employer-verified', 'employer-rejected', 'employer-suspended',
+      'job-approved', 'job-rejected', 'job-edited', 'job-closed', 'job-deleted', 'report-resolved'];
+    if (!actions.includes(row.action as string)) return refused('admin_actions_action_check');
+  }
+  if (table === 'job_apply_presses') {
+    if (typeof row.job_id !== 'string' || typeof row.week !== 'string') return dbError(400, '23502', 'null value in a not-null column');
+    if (!(Number(row.presses) >= 0)) return refused('job_apply_presses_presses_check');
+  }
+  return null;
+}
+
+// ---------- the triggers in employer-portal.sql ----------
+
+// profiles_keep_employer_status (step 1): employer_status and employer_verified stay in step.
+// old = the row before (null for a new row). A write to employer_verified never changes 'suspended'
+function keepEmployerStatus(old: Row | null, row: Row): Row {
+  const next = { ...row };
+  if (!old) {
+    if ((next.employer_status === null || next.employer_status === undefined) && next.employer_verified === true) next.employer_status = 'verified';
+  } else if (next.employer_verified !== old.employer_verified && next.employer_status === old.employer_status
+    && old.employer_status !== 'suspended') {
+    next.employer_status = next.employer_verified ? 'verified' : 'awaiting';
+  }
+  next.employer_status = next.role === 'employer' ? (next.employer_status ?? 'awaiting') : null;
+  next.employer_verified = next.employer_status === 'verified';
+  return next;
+}
+
+// the listing fields whose change raises version (step 7): everything but the deadline and status
+const VERSIONED = ['title', 'organization', 'type', 'level', 'location', 'setting', 'paid', 'pay_text', 'description',
+  'requirements', 'apply_url', 'department', 'responsibilities', 'skills', 'employment_type', 'start_date', 'end_date',
+  'pay_min', 'pay_max', 'pay_period', 'benefits', 'coop_term', 'duration_weeks', 'eligible_majors', 'eligible_years',
+  'min_age', 'min_experience_years', 'schedule', 'apply_instructions', 'required_documents'];
+const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+
+// jobs_count_employer_edits (step 7), for an employer listing being changed
+function countEmployerEdits(old: Row, row: Row): Row {
+  const next = { ...row };
+  if (VERSIONED.some((column) => !same(old[column], next[column]))) {
+    next.version = Number(old.version) + 1;
+    next.edited_at = now();
+  } else {
+    next.version = old.version;   // nobody sets it by hand
+  }
+  if (next.status === 'open' && next.reviewed_by != null && next.reviewed_at !== old.reviewed_at) {
+    next.approved_version = next.version;
+  }
+  return next;
+}
+
+// jobs_employer_open_rules (step 8), for an employer listing becoming open. statusWritten: the
+// change named status (the real trigger is "update OF status"). Gives back the row, or an error
+const NINETY_DAYS = 90 * 24 * 60 * 60 * 1000;
+function employerOpenRules(old: Row | null, row: Row, statusWritten: boolean): Row | DbError {
+  if (row.source !== 'employer' || row.status !== 'open' || (old && !statusWritten)) return row;
+  if (old && old.status === 'open') return row;
+  const owner = tables.profiles!.find((p) => p.id === row.posted_by);
+  if (!owner || owner.role !== 'employer' || owner.employer_status !== 'verified') {
+    return refused('Only a verified employer\'s listing can be open');
+  }
+  if (!row.approved_at || Date.parse(String(row.approved_at)) < Date.now() - NINETY_DAYS) {
+    return refused('This listing needs a new review before it can open');
+  }
+  const next = { ...row };
+  if (!old || old.approved_at == null) next.posted_at = now();
+  return next;
+}
+
+// a new row: the table's defaults, the triggers, then the checks
+function newRow(table: string, fields: Row): Row | DbError {
+  if (table === 'admin_actions' && 'id' in fields) return dbError(400, '428C9', 'cannot insert a non-DEFAULT value into column "id"');
+  let row: Row = { ...(DEFAULTS[table]?.() ?? {}), ...fields };
+  if (table === 'profiles') row = keepEmployerStatus(null, row);
+  if (table === 'jobs') {
+    const opened = employerOpenRules(null, row, true);
+    if (isError(opened)) return opened;
+    row = opened;
+  }
+  return checkRow(table, row) ?? row;
+}
+
+// a changed row: the old row with the changes, the triggers, then the checks
+function changedRow(table: string, old: Row, changes: Row): Row | DbError {
+  let row: Row = { ...old, ...changes };
+  if (table === 'profiles') row = keepEmployerStatus(old, row);
+  if (table === 'jobs' && row.source === 'employer') {
+    row = countEmployerEdits(old, row);
+    const opened = employerOpenRules(old, row, 'status' in changes);
+    if (isError(opened)) return opened;
+    row = opened;
+  }
+  return checkRow(table, row) ?? row;
+}
+const isError = (value: Row | DbError): value is DbError =>
+  typeof value.status === 'number' && typeof value.code === 'string' && typeof value.message === 'string' && Object.keys(value).length === 3;
+
+// a unique rule this row would break (among the table's other rows), or null
+function clash(table: string, row: Row, others: Row[]): DbError | null {
+  for (const columns of UNIQUE[table] ?? []) {
+    if (others.some((other) => other !== row && sameKey(other, row, columns))) return dbError(409, '23505', `${table}_${columns.join('_')}_key`);
+  }
+  return null;
+}
+
+// takes rows out of a table, then does what each foreign key says to the rows that point at them:
+// deletes them too ("on delete cascade") or empties the column ("on delete set null")
+function removeRows(table: string, doomed: Row[]) {
+  if (doomed.length === 0) return;
+  tables[table] = (tables[table] ?? []).filter((row) => !doomed.includes(row));
+  const ids = new Set(doomed.map((row) => row.id));
+  for (const [child, column, parent, onDelete] of REFERENCES) {
+    if (parent !== table || !tables[child]) continue;
+    const pointing = tables[child]!.filter((row) => ids.has(row[column]));
+    if (onDelete === 'cascade') removeRows(child, pointing);
+    else for (const row of pointing) row[column] = null;
+  }
+}
+
+// deleting an account in Supabase Auth: everything tied to auth.users goes with it
+// (profiles, the tracker, resumes, the student profile: "on delete cascade" in backend/sql)
+function deleteAccount(id: string) {
+  authUsers.delete(id);
+  removeRows('profiles', tables.profiles!.filter((row) => row.id === id));
+  for (const table of ['applications', 'resumes', 'student_profiles']) {
+    if (tables[table]) removeRows(table, tables[table]!.filter((row) => row.student_id === id));
+  }
+}
+
+// ---------- filters ----------
+
+// splits "a,b(c,d),"e,f"" at the commas that aren't inside brackets or "quotes"
+function splitTop(text: string): string[] {
+  const parts: string[] = [];
+  let depth = 0, quoted = false, start = 0;
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i];
+    if (char === '"' && text[i - 1] !== '\\') quoted = !quoted;
+    else if (!quoted && char === '(') depth++;
+    else if (!quoted && char === ')') depth--;
+    else if (!quoted && depth === 0 && char === ',') {
+      parts.push(text.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(text.slice(start));
+  return parts.filter((part) => part !== '');
+}
+// "a value" or a value -> a value
+const unquote = (value: string) => value.length >= 2 && value.startsWith('"') && value.endsWith('"')
+  ? value.slice(1, -1).replace(/\\(.)/g, '$1') : value;
+
+// is this text a date and time ("2026-12-05T10:00:00.000Z"), compared as a moment, not as text?
+const DATE_TIME = /^\d{4}-\d{2}-\d{2}T/;
+// compares a cell with a filter's value like Postgres would: numbers as numbers, times as moments,
+// everything else as text. null if the cell is empty (then no comparison is true)
+function compare(cell: unknown, value: string): number | null {
+  if (cell === null || cell === undefined) return null;
+  if (typeof cell === 'number') return cell - Number(value);
+  const text = String(cell);
+  if (DATE_TIME.test(text) && !Number.isNaN(Date.parse(value))) return Date.parse(text) - Date.parse(value);
+  return text < value ? -1 : text > value ? 1 : 0;
+}
+
+// does a row pass one filter from the address, like  status=eq.open  or  id=in.(a,b)?
+//   or=(a.is.null,b.gte.2026-11-30)   passes if any part does; and=(...) if every part does.
+//   The parts can be groups themselves: or=(a.eq.1,and(b.eq.2,c.is.null))
+//   not. in front of an operator turns it around: status=not.in.(draft,rejected)
+function passes(row: Row, column: string, expression: string): boolean {
+  if (column === 'or' || column === 'and') return group(row, column, expression);
+  if (column === 'not.or' || column === 'not.and') return !group(row, column.slice(4), expression);
+  if (expression.startsWith('not.')) return !passes(row, column, expression.slice(4));
+  const dot = expression.indexOf('.');
+  const op = expression.slice(0, dot);
+  const value = unquote(expression.slice(dot + 1));
+  const cell = row[column];
+  const text = cell === null || cell === undefined ? null : String(cell);
+  switch (op) {
+    case 'eq': return compare(cell, value) === 0;
+    // like Postgres: a null cell is never "not equal" to anything (null <> 'x' isn't true)
+    case 'neq': { const c = compare(cell, value); return c !== null && c !== 0; }
+    case 'in': return splitTop(value.replace(/^\(|\)$/g, '')).map(unquote).some((item) => compare(cell, item) === 0);
+    case 'is':
+      if (value === 'null') return cell === null || cell === undefined;
+      return text === value;   // is.true / is.false
+    case 'lt': { const c = compare(cell, value); return c !== null && c < 0; }
+    case 'lte': { const c = compare(cell, value); return c !== null && c <= 0; }
+    case 'gt': { const c = compare(cell, value); return c !== null && c > 0; }
+    case 'gte': { const c = compare(cell, value); return c !== null && c >= 0; }
+    // like / ilike: * or % is "anything"; ilike ignores upper/lower case
+    case 'like':
+    case 'ilike': {
+      if (text === null) return false;
+      const pattern = value.split(/[*%]/).map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*');
+      return new RegExp(`^${pattern}$`, op === 'ilike' ? 'is' : 's').test(text);
+    }
+    default: throw new Error(`fake-supabase doesn't know the filter "${op}" (add it)`);
+  }
+}
+
+// an "or" or "and" group: "(a.is.null,and(b.eq.1,c.gt.2))"
+function group(row: Row, kind: string, expression: string): boolean {
+  const results = groupParts(expression).map((part) => 'kind' in part
+    ? (part.negate ? !group(row, part.kind, part.inner) : group(row, part.kind, part.inner))
+    : passes(row, part.column, part.expression));
+  return kind === 'or' ? results.some(Boolean) : results.every(Boolean);
+}
+
+// the parts of a group: "(a.is.null,and(b.eq.1))" ->
+//   [{ column: 'a', expression: 'is.null' }, { kind: 'and', negate: false, inner: '(b.eq.1)' }]
+type GroupPart = { column: string; expression: string } | { kind: string; negate: boolean; inner: string };
+function groupParts(expression: string): GroupPart[] {
+  return splitTop(expression.replace(/^\(|\)$/g, '')).map((part) => {
+    const nested = part.match(/^(not\.)?(and|or)(\(.*\))$/s);
+    if (nested) return { kind: nested[2]!, negate: Boolean(nested[1]), inner: nested[3]! };
+    const dot = part.indexOf('.');
+    return { column: part.slice(0, dot), expression: part.slice(dot + 1) };
+  });
+}
+
+// every column a filter names (for the "does this column exist?" check)
+function filterColumns(column: string, expression: string): string[] {
+  if (!['or', 'and', 'not.or', 'not.and'].includes(column)) return [column];
+  return groupParts(expression).flatMap((part) => 'kind' in part ? filterColumns(part.kind, part.inner) : [part.column]);
 }
 
 // only the asked-for columns, like  select=id,title
@@ -210,7 +587,7 @@ function pick(row: Row, select: string | null): Row {
   return out;
 }
 
-// sorts like  order=created_at.desc,id.asc
+// sorts like  order=created_at.desc,id.asc  (numbers as numbers)
 function sortRows(rows: Row[], order: string | null) {
   if (!order) return rows;
   const keys = order.split(',').map((part) => {
@@ -219,9 +596,9 @@ function sortRows(rows: Row[], order: string | null) {
   });
   return [...rows].sort((a, b) => {
     for (const { column, desc } of keys) {
-      const x = String(a[column] ?? '');
-      const y = String(b[column] ?? '');
-      if (x !== y) return (x < y ? -1 : 1) * (desc ? -1 : 1);
+      const x = a[column], y = b[column];
+      const diff = typeof x === 'number' && typeof y === 'number' ? x - y : (String(x ?? '') < String(y ?? '') ? -1 : String(x ?? '') > String(y ?? '') ? 1 : 0);
+      if (diff !== 0) return (diff < 0 ? -1 : 1) * (desc ? -1 : 1);
     }
     return 0;
   });
@@ -246,11 +623,12 @@ function handleRest(req: http.IncomingMessage, res: http.ServerResponse, table: 
   const single = String(req.headers.accept ?? '').includes('application/vnd.pgrst.object+json');
   const select = params.get('select');
 
-  // every column the request names (to read, filter, sort, or write) has to exist
+  // every column the request names (to read, filter, sort, write, or upsert on) has to exist
   const named = [
     ...(select && select !== '*' ? select.split(',') : []),
-    ...filters.flatMap(([column, expression]) => column === 'or' ? orParts(expression).map((part) => part.column) : [column]),
+    ...filters.flatMap(([column, expression]) => filterColumns(column, expression)),
     ...(params.get('order') ?? '').split(',').filter(Boolean).map((part) => part.split('.')[0]!),
+    ...(params.get('on_conflict') ?? '').split(',').filter(Boolean),
     ...(body && typeof body === 'object' ? (Array.isArray(body) ? body : [body]).flatMap((row) => Object.keys(row as Row)) : []),
   ];
   const missing = unknownColumn(table, named);
@@ -324,50 +702,81 @@ function handleRest(req: http.IncomingMessage, res: http.ServerResponse, table: 
 
   if (req.method === 'POST') {
     const list = (Array.isArray(body) ? body : [body]) as Row[];
+    // an upsert (supabase-js .upsert()): a row that clashes with one already there changes it
+    // (merge-duplicates) or is skipped (ignore-duplicates), instead of failing with 23505.
+    // It matches on on_conflict's columns, or the primary key
+    const merge = prefer.includes('resolution=merge-duplicates');
+    const ignore = prefer.includes('resolution=ignore-duplicates');
+    const conflictOn = params.get('on_conflict')?.split(',') ?? UNIQUE[table]?.[0] ?? ['id'];
     const added: Row[] = [];
+    const changed: { old: Row; row: Row }[] = [];
     for (const fields of list) {
-      const row = { ...(table === 'profiles' ? profileDefaults() : table === 'jobs' ? jobDefaults() : {}), ...fields };
-      if (table === 'profiles') {
-        if (!authUsers.has(row.id as string)) return send(res, 409, dbError(409, '23503', 'profiles_id_fkey'));
-        if (rows.some((other) => other.id === row.id)) return send(res, 409, dbError(409, '23505', 'profiles_pkey'));
-      }
-      const problem = checkRow(table, row);
+      if (table === 'profiles' && !authUsers.has(fields.id as string)) return send(res, 409, dbError(409, '23503', 'profiles_id_fkey'));
+      const existing = (merge || ignore) ? rows.find((other) => sameKey(other, fields, conflictOn)) : undefined;
+      if (existing && ignore) continue;
+      const row = existing ? changedRow(table, existing, fields) : newRow(table, fields);
+      if (isError(row)) return send(res, row.status, row);
+      const problem = clash(table, row, [...rows.filter((other) => other !== existing), ...added, ...changed.map((c) => c.row)]);
       if (problem) return send(res, problem.status, problem);
-      added.push(row);
+      if (existing) changed.push({ old: existing, row });
+      else added.push(row);
     }
+    // only save once every row passed the rules (like a real transaction)
+    for (const { old, row } of changed) rows[rows.indexOf(old)] = row;
     rows.push(...added);
-    return wantsRows ? answer(201, added) : send(res, 201, undefined);
+    return wantsRows ? answer(201, [...changed.map((c) => c.row), ...added]) : send(res, 201, undefined);
   }
 
   if (req.method === 'PATCH') {
-    const changed: Row[] = [];
-    for (const row of rows.filter(matches)) {
-      const updated = { ...row, ...(body as Row) };
-      const problem = checkRow(table, updated);
+    const changed: { old: Row; row: Row }[] = [];
+    for (const old of rows.filter(matches)) {
+      const row = changedRow(table, old, body as Row);
+      if (isError(row)) return send(res, row.status, row);
+      changed.push({ old, row });
+    }
+    for (const { old, row } of changed) {
+      const problem = clash(table, row, [...rows.filter((other) => other !== old), ...changed.filter((c) => c.old !== old).map((c) => c.row)]);
       if (problem) return send(res, problem.status, problem);
-      changed.push(updated);
     }
     // only save once every row passed the rules (like a real transaction)
-    for (const updated of changed) {
-      const index = rows.findIndex((row) => row.id === updated.id);
-      rows[index] = updated;
-    }
+    for (const { old, row } of changed) rows[rows.indexOf(old)] = row;
     // something else changes right after this update (afterNextWrite), before the route goes on
     const hook = afterNextWrite[table] as (() => void) | undefined;
     if (hook) {
       delete afterNextWrite[table];
       try { hook(); } catch (err) { console.error('afterNextWrite hook failed:', err); }
     }
-    return wantsRows ? answer(200, changed) : send(res, 204, undefined);
+    return wantsRows ? answer(200, changed.map((c) => c.row)) : send(res, 204, undefined);
   }
 
   if (req.method === 'DELETE') {
     const removed = rows.filter(matches);
-    tables[table] = rows.filter((row) => !matches(row));
+    removeRows(table, removed);
     return wantsRows ? answer(200, removed) : send(res, 204, undefined);
   }
 
   return send(res, 405, { message: 'method not allowed' });
+}
+
+// POST /rest/v1/rpc/<name>: runs the handler a test registered (see registerRpc)
+async function handleRpc(req: http.IncomingMessage, res: http.ServerResponse, name: string, body: unknown) {
+  if (req.method !== 'POST') return send(res, 405, { code: 'PGRST117', message: 'only POST is faked for rpc' });
+  const handler = rpcHandlers.get(name);
+  if (!handler) {
+    return send(res, 404, { code: 'PGRST202', message: `Could not find the function public.${name} (the test didn't registerRpc it)` });
+  }
+  const args = (body && typeof body === 'object' ? body : {}) as Row;
+  rpcCalls.push({ name, args });
+  try {
+    const result = await handler(args);
+    // a function that "returns void" answers with no body
+    return result === undefined ? send(res, 204, undefined) : send(res, 200, result);
+  } catch (err) {
+    const fake = (err as { fakeDbError?: DbError }).fakeDbError;
+    if (fake) return send(res, fake.status, { code: fake.code, message: fake.message, details: null, hint: null });
+    console.error(`fake rpc ${name} crashed:`, err);
+    return send(res, 500, { code: 'XX000', message: String(err) });
+  }
 }
 
 // starts the fake on a free port. Gives back its address, for SUPABASE_URL
@@ -386,16 +795,34 @@ export async function startFakeSupabase(): Promise<{ url: string; stop: () => Pr
         return send(res, 200, { id: user.id, email: user.email, aud: 'authenticated', role: 'authenticated' });
       }
 
-      const rest = url.pathname.match(/^\/rest\/v1\/([a-z_]+)$/);
-      if (rest) {
-        let body: unknown = undefined;
-        try {
-          body = raw ? JSON.parse(raw) : undefined;
-        } catch {
-          return send(res, 400, { message: 'bad JSON' });
-        }
-        return handleRest(req, res, rest[1]!, url, body);
+      // deleting an account (supabase.auth.admin.deleteUser, with the secret key)
+      const account = url.pathname.match(/^\/auth\/v1\/admin\/users\/([0-9a-f-]+)$/i);
+      if (account && req.method === 'DELETE') {
+        if (brokenTables.has('auth.admin')) return send(res, 500, { code: 500, error_code: 'unexpected_failure', msg: 'broken on purpose' });
+        const id = account[1]!;
+        if (!authUsers.has(id)) return send(res, 404, { code: 404, error_code: 'user_not_found', msg: 'User not found' });
+        deleteAccount(id);
+        return send(res, 200, { id, aud: 'authenticated', role: 'authenticated' });
       }
+
+      let body: unknown = undefined;
+      try {
+        body = raw ? JSON.parse(raw) : undefined;
+      } catch {
+        return send(res, 400, { message: 'bad JSON' });
+      }
+
+      const rpc = url.pathname.match(/^\/rest\/v1\/rpc\/([a-z_]+)$/);
+      if (rpc) {
+        handleRpc(req, res, rpc[1]!, body).catch((err) => {
+          console.error('fake rpc failed:', err);
+          send(res, 500, { message: 'fake rpc failed' });
+        });
+        return;
+      }
+
+      const rest = url.pathname.match(/^\/rest\/v1\/([a-z_]+)$/);
+      if (rest) return handleRest(req, res, rest[1]!, url, body);
 
       send(res, 404, { message: `fake-supabase has no ${url.pathname}` });
     });

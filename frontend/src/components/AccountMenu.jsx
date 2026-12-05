@@ -1,5 +1,7 @@
 // AccountMenu.jsx is your circle in the top bar, and the dropdown that opens
 // when you click it. The dropdown shows your name, and has Settings and Log out.
+// Under your name, employers see their organization and its status
+// ("Acme Bakery · Being checked"), and admins see "Admin".
 // (My info and the Resume builder are links in the top bar itself. To get to
 // the About page, click the logo.)
 // NavBar.jsx uses it, so it shows up on every page that has the top bar.
@@ -19,6 +21,9 @@ import { Link, useNavigate } from "react-router";
 import { markLoggedOut } from "../login-status.js";
 // useCurrentUser says who is logged in: name, initials, email (use-current-user.js)
 import { useCurrentUser } from "../use-current-user.js";
+// useMyAccount says what kind of account it is, and employerStatusWords puts an
+// employer's status into a few words (data/my-account.js)
+import { employerStatusWords, useMyAccount } from "../data/my-account.js";
 
 // A simple outline of a person, for the circle when we don't know your name or
 // email yet (for example, for a moment while Supabase reads the login as the page opens).
@@ -39,6 +44,16 @@ function AccountMenu() {
   // The name at the top of the dropdown: your name, or your email if Google
   // didn't send a name, or "Your account" if we don't know either
   const shownName = me.name || me.email || "Your account";
+  // The line under your name: "{organization} · {status}" for employers,
+  // "Admin" for admins, and nothing for students
+  const account = useMyAccount();
+  let roleLine = "";
+  if (account.role === "employer") {
+    const statusWords = employerStatusWords[account.employerStatus] ?? "";
+    roleLine = [account.companyName || "Employer", statusWords].filter(Boolean).join(" · ");
+  } else if (account.role === "admin") {
+    roleLine = "Admin";
+  }
 
   // "open" is true while the dropdown is showing. It starts closed (false)
   const [open, setOpen] = useState(false);
@@ -144,6 +159,8 @@ function AccountMenu() {
               taken out in 2026-11) */}
           <div className="account-menu-header">
             <p className="account-menu-name">{shownName}</p>
+            {/* "roleLine && (...)" means "only draw it if there's something to say" */}
+            {roleLine && <p className="account-menu-role">{roleLine}</p>}
           </div>
 
           {/* The items. It's a list (<ul>), so screen readers say how many there are.

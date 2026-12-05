@@ -343,10 +343,13 @@ export function SkillsField(props) {
           Add
         </button>
       </form>
+      {/* What skills are for. (It used to say they help "employers find you", but
+          employers never see students' profiles, so now it says what really uses them:
+          Best fit and "Can I apply?" on Opportunities) */}
       <p className="edit-hint" id="profile-skill-hint">
         {isFull
           ? "That's the most you can list (" + most.skills + "). Remove one to add another."
-          : "Add one at a time. Five or more helps employers find you."}
+          : "Add one at a time. Best fit and \"Can I apply?\" on Opportunities use them to match you with listings."}
       </p>
 
       {/* One tag for each skill, with an × button to take it out */}

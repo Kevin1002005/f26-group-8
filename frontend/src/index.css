@@ -2117,6 +2117,71 @@ html:has(.about-site) {
   }
 }
 
+/* ---------- About page: for employers ---------- */
+/* The "For employers" section (About.jsx, added 2026-12-05): a short opening
+   line, a list of what employers should know, and "Sign up as an employer".
+   It uses the same 2-column layout as "Who we are" (.about-split), so it
+   already stacks into 1 column on phones (see "About page: smaller screens") */
+
+/* "Hiring high school or college students? ..." Bigger, like the "Who we are"
+   text, because it's the first thing an employer reads here */
+.about-employers-lead {
+  font-size: clamp(19px, 2vw, 22px); /* between 19px and 22px depending on screen width */
+  line-height: 1.55;                 /* space between lines */
+  color: var(--about-ink);           /* deep navy text (10.4:1 on the page) */
+  max-width: 58ch;                   /* stops lines at about 58 letters, so they're easy to read */
+}
+
+/* The list of facts under it */
+.about-employers-list {
+  list-style: none;  /* no bullet points (each fact gets a small diamond instead, below) */
+  margin: 20px 0 0;  /* space above (below the opening line), none on the other sides */
+  padding: 0;        /* no extra space on the left */
+  max-width: 60ch;   /* stops lines at about 60 letters, so they're easy to read */
+}
+
+/* One fact. The space on its left is for the diamond */
+.about-employers-list li {
+  position: relative;         /* lets the diamond be placed inside it */
+  padding-left: 26px;         /* room for the diamond */
+  color: var(--about-ink-2);  /* blue (7.3:1 on the page) */
+}
+
+/* Space between the facts (not above the first one) */
+.about-employers-list li + li {
+  margin-top: 10px;
+}
+
+/* The small soft-blue diamond before each fact, like the trail marks on
+   "How it works". Soft blue, not sky blue, because sky blue is only for things
+   you can click. It's drawn by CSS with no words, so screen readers skip it */
+.about-employers-list li::before {
+  content: "";                          /* an empty box (::before needs this to show up) */
+  position: absolute;                   /* placed with top/left below */
+  top: 0.58em;                          /* about halfway down the fact's first line */
+  left: 4px;                            /* a little in from the left edge */
+  width: 8px;                           /* an 8px square... */
+  height: 8px;
+  background-color: var(--about-ink-3); /* quiet soft blue */
+  border-radius: 2px;                   /* barely rounded corners */
+  transform: rotate(45deg);             /* ...turned 45 degrees, so it's a diamond */
+}
+
+/* "Posting listings is coming soon..." under the list. Only there until the
+   posting form ships (package P9): take this rule out with it */
+.about-employers-note {
+  margin-top: 20px;          /* space above (below the list) */
+  color: var(--about-ink);   /* deep navy text (10.4:1 on the page) */
+  font-weight: 700;          /* thick text, so employers don't miss it */
+  max-width: 60ch;           /* stops lines at about 60 letters, so they're easy to read */
+}
+
+/* "Sign up as an employer": the same sky-blue button as Sign up
+   (.about-button), with space above it */
+.about-employers-button {
+  margin-top: 28px;
+}
+
 /* ---------- Top bar (NavBar) ---------- */
 /* The bar across the top of every logged-in page (components/NavBar.jsx), and
    the circle with your initials in it (components/AccountMenu.jsx).
@@ -3538,6 +3603,98 @@ html:has(.feed-nav) :focus {
 .signup-legal a:focus-visible {
   outline: 2px solid var(--focus-ring);  /* the site's blue focus outline (WCAG) */
   outline-offset: 2px;
+}
+
+/* ---------- Sign up page: role choice ---------- */
+/* "Who are you signing up as?" at the top of step 1 of the Sign up page
+   (Signup.jsx): two boxes to pick from, Student or Employer, and the
+   "Parents and counselors don't need an account." line under them.
+   Each box is a <label> with a radio button inside, so clicking anywhere on
+   the box picks it. They follow the Settings page's choice boxes. */
+
+/* The group around the two boxes (a <fieldset>). It gets space below, before
+   the Name label */
+.signup-role-group {
+  display: flex;               /* stacks the question, the boxes, and the note... */
+  flex-direction: column;      /* ...top to bottom */
+  gap: 8px;                    /* space between the two boxes */
+  margin-bottom: 14px;         /* space before the Name label */
+}
+
+/* "Who are you signing up as?" (the group's <legend>, which screen readers
+   read with each choice, WCAG). It also has the "signup-label" look */
+.signup-role-question {
+  padding: 0;                  /* a <legend> has a little space at its sides from the browser */
+  margin-bottom: 0;            /* the group's gap (above) already spaces it */
+}
+
+/* One box you can pick: the radio button on the left, the words on the right */
+.signup-role-choice {
+  display: flex;                     /* puts the button and the words in a row */
+  align-items: flex-start;           /* lines them up at the top */
+  gap: 10px;                         /* space between them */
+  padding: 10px 12px;                /* space inside the box: top/bottom, left/right */
+  border: 1px solid var(--border);   /* gray-blue line (3.5:1 light / 3.3:1 dark on the box, WCAG) */
+  border-radius: 10px;               /* rounded corners */
+  cursor: pointer;                   /* the mouse turns into a pointing hand */
+}
+
+/* Very light blue when the mouse is over a box */
+.signup-role-choice:hover {
+  background-color: var(--soft);
+}
+
+/* The picked box: a thicker blue line and a light blue fill, so it doesn't
+   rely on color alone (WCAG). ":has(input:checked)" means "a box whose
+   radio button is picked" */
+.signup-role-choice:has(input:checked) {
+  border-color: var(--primary-text);                /* blue line (5.9:1 light / 8:1 dark on the box) */
+  box-shadow: inset 0 0 0 1px var(--primary-text);  /* ...made twice as thick */
+  background-color: var(--soft);                    /* very light blue */
+}
+
+/* The keyboard outline goes around the whole box, not just the tiny radio
+   button (WCAG). The arrow keys move between the two boxes */
+.signup-role-choice:has(input:focus-visible) {
+  outline: 3px solid var(--focus-ring);  /* the site's blue focus line (5.9:1 light / 8:1 dark on the box) */
+  outline-offset: 2px;                   /* a small gap between the box and the line */
+}
+
+/* The round radio button. "accent-color" colors the browser's own button, so
+   it still works with the keyboard and screen readers */
+.signup-role-radio {
+  flex-shrink: 0;                   /* never squashed */
+  width: 20px;                      /* a bit bigger than the browser's default, so it's easy to see */
+  height: 20px;
+  margin-top: 2px;                  /* lines it up with the first line of words */
+  accent-color: var(--primary);     /* blue when picked */
+}
+
+/* The words: the choice's name on top, the line about it underneath */
+.signup-role-text {
+  display: flex;
+  flex-direction: column;   /* name on top, line under it */
+  gap: 2px;                 /* small space between them */
+}
+
+/* "Student" or "Employer" */
+.signup-role-name {
+  font-size: 16px;
+  font-weight: 700;              /* thick text */
+  color: var(--about-ink);       /* navy (15.5:1 light / 14.2:1 dark on the box; 13.8:1 / 12:1 on the light blue fill) */
+}
+
+/* "I'm in high school or college and looking for opportunities." */
+.signup-role-description {
+  font-size: 15px;
+  line-height: 1.4;
+  color: var(--about-ink-2);     /* gray-blue (7.8:1 light / 9.1:1 dark on the box; 6.9:1 / 7.7:1 on the fill) */
+}
+
+/* "Parents and counselors don't need an account." under the boxes */
+.signup-role-note {
+  font-size: 14px;               /* small print, but still readable */
+  color: var(--about-ink-3);     /* softer gray-blue (5.8:1 light / 7.3:1 dark on the box) */
 }
 
 /* ---------- Log in page: "Forgot your password?" ----------
@@ -7392,6 +7549,24 @@ html:has(.discovery-dialog[open]) {
   }
 }
 
+/* ---------- Top bar: employer and admin links ----------
+   The top bar (NavBar.jsx) shows different links for each kind of account:
+   students get Opportunities, My applications, Resume, and My info; employers
+   get My company and Opportunities; admins get Opportunities. The links use
+   the normal top bar look (".feed-nav-right a", under "Top bar (NavBar)"), so
+   employers and admins need nothing new there: their bar is shorter, so it
+   fits on one row even at 375px wide.
+   This section has the extra line in the account menu (AccountMenu.jsx):
+   "Acme Bakery · Being checked" for employers, "Admin" for admins. */
+
+/* The line under your name in the account menu */
+.account-menu-role {
+  margin-top: 2px;          /* a little space under your name */
+  font-size: 14px;          /* smaller than the name */
+  color: var(--subtle);     /* softer gray-blue (5.8:1 light / 7.3:1 dark on the menu) */
+  overflow-wrap: anywhere;  /* a long organization name wraps instead of spilling out of the menu */
+}
+
 /* ---------- Switching between light and dark ----------
    For a moment after you pick Light or Dark, every color fades to its new
    value instead of snapping (about 0.18 seconds). ThemeProvider.jsx adds the
@@ -8590,6 +8765,981 @@ html:has(.discovery-dialog[open]) {
   outline: 3px solid var(--focus-ring);
   outline-offset: 2px;
 }
+
+/* ---------- Employer pages: checking your account ----------
+   What a page says while the site waits to hear what kind of account is
+   logged in (student, employer, or admin): "Checking your account...".
+   RequireLogin.jsx shows it in front of pages for only one kind of account,
+   and App.jsx shows it on /home. If the server can't be reached, it says so
+   with a Try again button. Every class name starts with "account-check-". */
+
+/* The page: the message in the middle, near the top */
+.account-check-page {
+  display: flex;
+  flex-direction: column;     /* the message, then the button under it */
+  align-items: center;        /* centered left-to-right */
+  gap: 16px;                  /* space between the message and the button */
+  max-width: 560px;           /* short lines, easy to read */
+  margin: 0 auto;             /* centered on the page */
+  padding: 96px 24px;         /* lots of room above, so it isn't squeezed under the top */
+  text-align: center;
+}
+
+/* "Checking your account..." */
+.account-check-message {
+  font-size: 17px;
+  color: var(--muted);        /* gray-blue (7.4:1 light / 10.1:1 dark on the page) */
+}
+
+/* "Try again", when the server couldn't be reached: an outlined pill */
+.account-check-button {
+  padding: 10px 20px;                 /* space inside: top/bottom, left/right */
+  border: 1px solid var(--border);    /* gray-blue line (3.5:1 light / 3.3:1 dark on its fill, WCAG) */
+  border-radius: var(--radius-pill);  /* pill shape */
+  background-color: var(--card);      /* the box color, so the words sit on it */
+  color: var(--link);                 /* blue words (5.9:1 light / 8:1 dark on the box) */
+  font: inherit;                      /* buttons don't copy the page's font on their own */
+  font-weight: 700;
+  cursor: pointer;                    /* the mouse turns into a pointing hand */
+}
+
+/* Very light blue when the mouse is over it */
+.account-check-button:hover {
+  background-color: var(--soft);      /* blue words 5.2:1 light / 6.8:1 dark on it */
+}
+
+/* Keyboard users see a clear outline (WCAG) */
+.account-check-button:focus-visible {
+  outline: 3px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+
+/* ---------- Employer pages: links from the student pages ----------
+   "Hiring instead? Set up an employer account" on step 1 of the student
+   welcome guide (Welcome.jsx), for someone who's there to hire. */
+
+/* The line itself, under the step's subtitle */
+.employer-hiring-line {
+  margin-top: 8px;           /* a little space under the subtitle */
+  font-size: 15px;
+  color: var(--muted);       /* gray-blue (7.8:1 light / 9.1:1 dark on the white box) */
+}
+
+/* Its link: blue AND underlined, so it doesn't rely on color alone (WCAG) */
+.employer-hiring-line a {
+  color: var(--link);              /* blue (5.9:1 light / 8:1 dark on the box) */
+  font-weight: 600;                /* semi-bold */
+  text-decoration: underline;
+  text-underline-offset: 3px;      /* moves the line a bit lower, off the letters */
+  border-radius: 4px;              /* rounded corners for the keyboard outline */
+}
+
+/* Keyboard users see an outline around it (WCAG) */
+.employer-hiring-line a:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+
+/* ---------- Employer pages: shared pieces ----------
+   The buttons and red messages every employer page uses (EmployerSetup.jsx,
+   EmployerLayout.jsx, CompanyProfile.jsx). Every class name starts with
+   "employer-" so these pages can't change anyone else's. */
+
+/* The main button on a screen ("Set up my employer account", "Save company
+   profile"). A filled blue pill. Some are links (<Link>), so it also
+   takes away the link underline */
+.employer-main-button {
+  display: inline-block;              /* lets a link version have padding like a button */
+  padding: 10px 22px;                 /* space inside: top/bottom, left/right */
+  border: 2px solid transparent;      /* an invisible border, so the button keeps an
+                                         outline in Windows High Contrast mode */
+  border-radius: var(--radius-pill);  /* pill shape */
+  background-color: var(--accent);    /* the site's blue */
+  color: var(--accent-text);          /* white words (5.9:1 light / 5.2:1 dark, WCAG) */
+  font: inherit;                      /* the page's font (buttons don't do this by themselves) */
+  font-weight: 700;                   /* thick text */
+  text-decoration: none;              /* no underline on the link version */
+  cursor: pointer;                    /* the mouse turns into a pointing hand */
+}
+
+/* The other buttons ("Keep my student account", "Try again"): outlined pills,
+   quieter than the main one */
+.employer-other-button {
+  display: inline-block;
+  padding: 10px 20px;
+  border: 1px solid var(--border);    /* gray-blue line (3.5:1 light / 3.3:1 dark on the box, WCAG) */
+  border-radius: var(--radius-pill);  /* pill shape */
+  background-color: transparent;      /* no fill: the box's color shows through */
+  color: var(--link);                 /* blue words (5.9:1 light / 8:1 dark on the box) */
+  font: inherit;
+  font-weight: 600;                   /* semi-bold */
+  text-decoration: none;
+  cursor: pointer;
+}
+
+/* Hover (mouse only). On phones a tap would leave it stuck on, so they skip it */
+@media (hover: hover) and (pointer: fine) {
+  .employer-main-button:hover {
+    background-color: var(--accent-hover);  /* a step deeper blue (white words 7.9:1 light / 6.6:1 dark) */
+  }
+
+  .employer-other-button:hover {
+    background-color: var(--soft);          /* very light blue (blue words 5.2:1 light / 6.8:1 dark) */
+  }
+}
+
+/* While it's working ("Sending...", "Saving..."): aria-disabled keeps the
+   keyboard focus on it. It turns a step deeper blue (like the Sign up button
+   does) and the mouse shows the "working" pointer, so it's clear to wait */
+.employer-main-button[aria-disabled="true"] {
+  background-color: var(--accent-hover);  /* white words 7.9:1 light / 6.6:1 dark */
+  cursor: progress;                       /* the mouse turns into the "working" pointer */
+}
+
+/* Keyboard users see a clear blue ring on every button (WCAG) */
+.employer-main-button:focus-visible,
+.employer-other-button:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+/* Motion: colors fade instead of snapping, and buttons shrink a little while
+   pressed. Skipped for "reduce motion", on the computer or in our Settings (WCAG) */
+@media (prefers-reduced-motion: no-preference) {
+  .employer-main-button,
+  .employer-other-button {
+    transition:
+      background-color var(--time-hover) ease,
+      transform var(--time-press) var(--ease-out);
+  }
+
+  :root:not([data-reduce-motion="on"]) .employer-main-button:active,
+  :root:not([data-reduce-motion="on"]) .employer-other-button:active {
+    transform: scale(0.97);
+  }
+}
+
+/* The red reason right under a box ("Enter your organization's name.").
+   It takes no room while it's empty */
+.employer-field-error {
+  font-size: 14px;
+  font-weight: 700;                /* thick, so it doesn't rely on the red alone (WCAG) */
+  color: var(--signup-error);      /* deep red (8.2:1 light / 8.2:1 dark on the box) */
+}
+
+/* Once it has words in it, a little space around it */
+.employer-field-error:not(:empty) {
+  margin-top: 4px;
+}
+
+
+/* ---------- Employer pages: setup ----------
+   The employer setup (EmployerSetup.jsx, yoursite.com/employer/setup): an
+   employer's welcome guide. It's laid out like the student welcome guide:
+   the logo on top, then one white box with the screens inside. */
+
+/* The top row: the logo */
+.employer-setup-top {
+  display: flex;
+  align-items: center;              /* lined up in the middle */
+  max-width: 680px;                 /* the same width as the box below */
+  margin: 0 auto;                   /* centered */
+  padding: 20px 24px 0;             /* space inside: top, left/right, bottom */
+  font-size: 20px;                  /* the size of the name next to the picture */
+  font-weight: 700;                 /* thick text */
+}
+
+/* The page: one centered column */
+.employer-setup-page {
+  max-width: 680px;                 /* a comfortable width for a form */
+  margin: 0 auto;                   /* centered */
+  padding: 20px 24px 48px;          /* space inside: top, left/right, bottom */
+}
+
+/* The white box everything sits in */
+.employer-setup-box {
+  background-color: var(--card);        /* white (light) / a lighter navy (dark) */
+  border: 1px solid var(--line);        /* a very light edge */
+  border-radius: var(--radius-box);     /* rounded corners */
+  box-shadow: var(--shadow-card);       /* the soft shadow that lifts it off the page */
+  padding: 32px 36px;                   /* space inside: top/bottom, left/right */
+}
+
+/* "Set up your employer account", the page's one <h1> */
+.employer-setup-title {
+  font-size: 28px;              /* the biggest words on the page */
+  font-weight: bold;
+  line-height: 1.2;
+  color: var(--text);           /* navy (15.5:1 light / 14.2:1 dark, WCAG) */
+}
+
+/* "For organizations posting internships, ..." */
+.employer-setup-subtitle {
+  margin-top: 6px;
+  max-width: 56ch;              /* stops the lines getting too long to read */
+  line-height: 1.5;
+  color: var(--muted);          /* gray-blue (7.8:1 light / 9.1:1 dark, WCAG) */
+}
+
+/* One screen ("Your organization", "You're set up", ...) */
+.employer-setup-step {
+  margin-top: 24px;             /* space between the title and the screen */
+}
+
+/* The screen's heading, like "Your organization" */
+.employer-setup-step-title {
+  font-size: 21px;
+  font-weight: bold;
+  color: var(--text);           /* navy (15.5:1 / 14.2:1) */
+}
+
+/* A paragraph on a screen */
+.employer-setup-text {
+  margin-top: 8px;
+  max-width: 60ch;
+  line-height: 1.6;
+  color: var(--muted);          /* gray-blue (7.8:1 / 9.1:1) */
+}
+
+/* The organization's name in "We're checking ... now": navy, so it stands out */
+.employer-setup-text strong {
+  color: var(--text);
+}
+
+/* Links inside a paragraph ("Settings"): blue AND underlined (WCAG) */
+.employer-setup-text a {
+  color: var(--link);           /* blue (5.9:1 / 8:1) */
+  text-decoration: underline;
+}
+
+/* "Our team said: ..." when asking us to check again: set apart in a light
+   blue box with a red bar, so the reason is easy to find */
+.employer-setup-reason {
+  padding: 10px 14px;                        /* space inside */
+  border-left: 4px solid var(--signup-error); /* the red bar (decoration: the words say it) */
+  border-radius: 8px;                        /* rounded corners */
+  background-color: var(--soft);             /* very light blue */
+  color: var(--text);                        /* navy (13.8:1 light / 12:1 dark on it) */
+}
+
+/* "Organization name", the label above the box */
+.employer-setup-label {
+  display: block;               /* on its own line */
+  margin-top: 20px;             /* space above it */
+  font-weight: 700;             /* thick text */
+  color: var(--text);           /* navy (15.5:1 / 14.2:1) */
+}
+
+/* The small line under a label, or under the rules */
+.employer-setup-hint {
+  margin: 2px 0 6px;            /* space: top, left/right, bottom */
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--subtle);         /* softer gray-blue (5.8:1 / 7.3:1 on the box; 5.2:1 / 6.2:1 on the rules' light blue) */
+}
+
+/* Links in that small line ("Terms of Service"): blue AND underlined (WCAG) */
+.employer-setup-hint a {
+  color: var(--link);           /* blue (5.9:1 / 8:1 on the box; 5.2:1 / 6.8:1 on light blue) */
+  text-decoration: underline;
+}
+
+/* The box you type the name into */
+.employer-setup-input {
+  display: block;
+  width: 100%;                       /* as wide as the form */
+  padding: 8px 12px;                 /* space between the words and the edge */
+  font: inherit;                     /* boxes don't copy the page's font on their own */
+  font-size: 16px;                   /* 16px also stops phones from zooming in */
+  color: var(--text);                /* navy (15.5:1 / 14.2:1) */
+  background-color: var(--card);     /* the same color as the box around it */
+  border: 1px solid var(--border);   /* gray-blue line (3.5:1 / 3.3:1, WCAG) */
+  border-radius: 8px;                /* rounded corners */
+}
+
+/* Keyboard and click focus: a clear blue outline (WCAG) */
+.employer-setup-input:focus-visible {
+  outline: 3px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+/* A box with a problem gets a thicker red line, so it doesn't rely on color alone (WCAG) */
+.employer-setup-input[aria-invalid="true"] {
+  border-color: var(--signup-error);
+  border-width: 2px;
+}
+
+/* The rules, in a light blue box above the checkbox */
+.employer-setup-rules {
+  margin-top: 20px;
+  padding: 16px;                     /* space inside */
+  border-radius: 10px;               /* rounded corners */
+  background-color: var(--soft);     /* very light blue */
+}
+
+/* "The rules for posting" */
+.employer-setup-rules-title {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--text);                /* navy (13.8:1 / 12:1 on the light blue) */
+}
+
+/* The list of rules, with dots */
+.employer-setup-rules-list {
+  margin: 8px 0;                     /* space above and below */
+  padding-left: 20px;                /* room for the dots */
+  list-style: disc;                  /* dots (the style reset at the top of the file takes them away) */
+  line-height: 1.5;
+  color: var(--text);                /* navy (13.8:1 / 12:1 on the light blue) */
+}
+
+/* Space between rules */
+.employer-setup-rules-list li + li {
+  margin-top: 4px;
+}
+
+/* The checkbox and its long sentence. The whole row is the label, so clicking
+   the words checks the box too */
+.employer-setup-agree {
+  display: flex;                     /* the box and the words in a row */
+  align-items: flex-start;           /* lined up at the top */
+  gap: 10px;                         /* space between them */
+  margin-top: 16px;
+  padding: 12px;                     /* space inside */
+  border: 1px solid var(--border);   /* gray-blue line (3.5:1 / 3.3:1, WCAG) */
+  border-radius: 10px;               /* rounded corners */
+  line-height: 1.5;
+  color: var(--text);                /* navy (15.5:1 / 14.2:1) */
+  cursor: pointer;                   /* the mouse turns into a pointing hand */
+}
+
+/* The outline goes around the whole row when the checkbox has the keyboard focus (WCAG) */
+.employer-setup-agree:has(input:focus-visible) {
+  outline: 3px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+/* Not checked when it had to be: a thicker red line (not color alone, WCAG) */
+.employer-setup-agree:has(input[aria-invalid="true"]) {
+  border-color: var(--signup-error);
+  border-width: 2px;
+}
+
+/* The checkbox. "accent-color" colors the browser's own box */
+.employer-setup-checkbox {
+  flex-shrink: 0;                   /* never squashed */
+  width: 20px;                      /* a bit bigger than the browser's default */
+  height: 20px;
+  margin-top: 2px;                  /* lines it up with the first line of words */
+  accent-color: var(--primary);     /* blue when checked */
+}
+
+/* A message that isn't about one box ("You already asked today."). It takes
+   no room while it's empty */
+.employer-setup-message {
+  color: var(--text);              /* navy (15.5:1 / 14.2:1) */
+  font-weight: 600;
+}
+
+.employer-setup-message:not(:empty) {
+  margin-top: 16px;
+}
+
+/* The buttons at the bottom of a screen, wrapping onto new lines on phones */
+.employer-setup-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 20px;
+}
+
+/* Phones (640px wide or less): less space at the edges */
+@media (max-width: 640px) {
+  .employer-setup-top {
+    padding: 16px 16px 0;
+  }
+
+  .employer-setup-page {
+    padding: 16px 16px 40px;
+  }
+
+  .employer-setup-box {
+    padding: 24px 18px;
+  }
+
+  .employer-setup-title {
+    font-size: 24px;
+  }
+}
+
+
+/* ---------- Employer pages: the frame ----------
+   The frame around every /employer page (EmployerLayout.jsx): the section
+   menu on the left (a row of tabs on phones), and the page on the right,
+   under the status banner. Also the Getting started page (/employer). */
+
+/* The page under the top bar */
+.employer-page {
+  max-width: 1100px;     /* never wider than this, so lines stay easy to read */
+  margin: 0 auto;        /* centered */
+  padding: 24px;         /* space around the edges */
+}
+
+/* The menu and the page side by side: the menu 220px wide, the page gets the rest */
+.employer-layout {
+  display: grid;                        /* rows and columns */
+  grid-template-columns: 220px 1fr;     /* 2 columns */
+  gap: 24px;                            /* space between them */
+  align-items: start;                   /* the menu doesn't stretch to the page's height */
+}
+
+/* The section menu's box. "sticky" keeps it in view while a long page scrolls */
+.employer-menu {
+  position: sticky;                  /* stays in view while you scroll... */
+  top: 96px;                         /* ...just under the sticky top bar */
+  padding: 8px;                      /* space inside the box, around the links */
+  background-color: var(--card);     /* white (light) / a lighter navy (dark) */
+  border: 1px solid var(--line);     /* a very light edge */
+  border-radius: var(--radius-box);  /* rounded corners */
+  box-shadow: var(--shadow-card);    /* the soft shadow */
+}
+
+/* The links, stacked top to bottom */
+.employer-menu-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;                          /* small space between links */
+}
+
+/* One link in the menu */
+.employer-menu-link {
+  display: block;                       /* fills the whole row, so the whole row is clickable */
+  padding: 10px 14px;                   /* space inside (a big, easy target) */
+  border-left: 4px solid transparent;   /* an invisible bar; the current page colors it in */
+  border-radius: 8px;                   /* rounded corners for the hover color */
+  font-weight: 600;                     /* semi-bold */
+  color: var(--muted);                  /* gray-blue (7.8:1 light / 9.1:1 dark on the box) */
+  text-decoration: none;                /* no underline (the menu's box says these are links) */
+}
+
+/* Very light blue and darker words when the mouse is over a link */
+.employer-menu-link:hover {
+  background-color: var(--soft);
+  color: var(--text);                   /* navy (13.8:1 / 12:1 on the light blue) */
+}
+
+/* The page you're on. NavLink adds aria-current="page" (screen readers say
+   "current page"). A blue bar, bold navy words, and a light blue fill, so it
+   doesn't rely on color alone (WCAG) */
+.employer-menu-link[aria-current="page"] {
+  border-left-color: var(--primary-text);  /* the bar (5.2:1 light / 6.8:1 dark on the light blue) */
+  background-color: var(--soft);
+  color: var(--text);
+  font-weight: 700;
+}
+
+/* Keyboard users see an outline on each link (WCAG) */
+.employer-menu-link:focus-visible {
+  outline: 3px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+/* The right side: the banner, then the page. min-width: 0 lets long words
+   wrap instead of making the column wider than the screen */
+.employer-content {
+  min-width: 0;
+}
+
+/* The page's title ("Getting started", "Company profile"), its one <h1> */
+.employer-page-title {
+  margin-top: 20px;              /* space under the banner */
+  font-size: 28px;               /* big text */
+  font-weight: bold;
+  line-height: 1.2;
+  color: var(--text);            /* navy (14.7:1 light / 15.7:1 dark on the page) */
+}
+
+/* The line under the title */
+.employer-page-intro {
+  margin-top: 6px;
+  margin-bottom: 20px;           /* space before what comes next */
+  max-width: 65ch;               /* stops the lines getting too long to read */
+  line-height: 1.5;
+  color: var(--muted);           /* gray-blue (7.4:1 light / 10.1:1 dark on the page) */
+}
+
+/* Getting started: the steps, one white box each */
+.employer-start-list {
+  display: flex;
+  flex-direction: column;        /* stacked top to bottom */
+  gap: 16px;                     /* space between the boxes */
+}
+
+/* One step's box */
+.employer-start-step {
+  padding: 20px 24px;                   /* space inside */
+  background-color: var(--card);        /* white (light) / a lighter navy (dark) */
+  border: 1px solid var(--line);        /* a very light edge */
+  border-radius: var(--radius-box);     /* rounded corners */
+  box-shadow: var(--shadow-card);       /* the soft shadow */
+}
+
+/* "Fill in your company profile" */
+.employer-start-title {
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--text);            /* navy (15.5:1 / 14.2:1 on the box) */
+}
+
+/* The sentence under it */
+.employer-start-text {
+  margin-top: 4px;
+  max-width: 65ch;
+  line-height: 1.5;
+  color: var(--muted);           /* gray-blue (7.8:1 / 9.1:1 on the box) */
+}
+
+/* The step's button, when it has one */
+.employer-start-step .employer-main-button,
+.employer-start-step .employer-other-button {
+  margin-top: 12px;              /* space above it */
+}
+
+/* Phones and narrow windows (760px or less): the menu becomes a row of tabs
+   above the page. They wrap onto a second line if they don't fit, so
+   nothing scrolls sideways */
+@media (max-width: 760px) {
+  .employer-page {
+    padding: 16px;                     /* less space around the edges */
+  }
+
+  .employer-layout {
+    grid-template-columns: 1fr;        /* one column: the menu, then the page */
+    gap: 12px;
+  }
+
+  .employer-menu {
+    position: static;                  /* not sticky (it's a short row now) */
+    padding: 6px;
+  }
+
+  .employer-menu-list {
+    flex-direction: row;               /* links side by side */
+    flex-wrap: wrap;                   /* onto a second line if they don't fit */
+  }
+
+  .employer-menu-link {
+    padding: 8px 12px;                     /* a little smaller */
+    border-left: none;                     /* no bar on the left... */
+    border-bottom: 4px solid transparent;  /* ...a bar along the bottom instead */
+    border-radius: 8px 8px 0 0;            /* only the top corners rounded */
+  }
+
+  .employer-menu-link[aria-current="page"] {
+    border-bottom-color: var(--primary-text); /* the bar under the current page */
+  }
+
+  .employer-page-title {
+    font-size: 24px;
+  }
+
+  .employer-start-step {
+    padding: 18px 16px;
+  }
+}
+
+/* Motion: the menu's hover color fades in instead of snapping (WCAG: skipped
+   for "reduce motion") */
+@media (prefers-reduced-motion: no-preference) {
+  .employer-menu-link {
+    transition: background-color var(--time-hover) ease, color var(--time-hover) ease;
+  }
+}
+
+
+/* ---------- Employer pages: status banner ----------
+   The banner at the top of every employer page (StatusBanner in
+   EmployerLayout.jsx): where the check of the organization stands.
+   Each kind has its own picture and title, so it never relies on color alone (WCAG):
+     waiting (being checked)   light amber
+     verified (the first time) light green; after that, a small badge
+     not verified, or paused   white with a red bar on the left */
+
+/* The banner: the picture on the left, the words on the right */
+.employer-banner {
+  display: flex;
+  align-items: flex-start;          /* the picture lines up with the title */
+  gap: 12px;                        /* space between the picture and the words */
+  padding: 16px 18px;               /* space inside */
+  border: 1px solid var(--line);    /* a very light edge */
+  border-left-width: 4px;           /* a thicker bar on the left; each kind colors it */
+  border-radius: var(--radius-box); /* rounded corners */
+  color: var(--text);               /* navy words (see each kind for its contrast) */
+}
+
+/* The picture: never squashed, 1px down so it lines up with the title */
+.employer-banner-icon {
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+/* The words take the rest of the room, and long words wrap */
+.employer-banner-words {
+  flex: 1;
+  min-width: 0;
+}
+
+/* "We're checking Acme Bakery" */
+.employer-banner-title {
+  font-size: 17px;
+  font-weight: 700;                 /* thick text */
+  overflow-wrap: anywhere;          /* a long organization name wraps */
+}
+
+/* A sentence in the banner */
+.employer-banner-text {
+  margin-top: 4px;
+  max-width: 70ch;                  /* stops the lines getting too long to read */
+  line-height: 1.5;
+  overflow-wrap: anywhere;          /* a long reason or email wraps */
+}
+
+/* The team's email in the banner: navy, bold, and underlined, so it shows on
+   every banner color (not color alone, WCAG) */
+.employer-banner-link {
+  color: var(--text);
+  font-weight: 700;
+  text-decoration: underline;
+}
+
+.employer-banner-link:focus-visible {
+  outline: 2px solid var(--focus-ring);  /* 5.2:1 or more on every banner color */
+  outline-offset: 2px;
+}
+
+/* The buttons under the reason ("Fix your company profile", "Ask us to check again") */
+.employer-banner-actions {
+  display: flex;
+  flex-wrap: wrap;                  /* onto a second line on phones */
+  gap: 10px;
+  margin-top: 12px;
+}
+
+/* One of those buttons: an outlined pill (they're links to other pages) */
+.employer-banner-button {
+  display: inline-block;
+  padding: 8px 16px;                  /* space inside */
+  border: 1px solid var(--border);    /* gray-blue line (3.5:1 light / 3.3:1 dark on the box, WCAG) */
+  border-radius: var(--radius-pill);  /* pill shape */
+  color: var(--link);                 /* blue words (5.9:1 / 8:1 on the box) */
+  font-weight: 700;
+  text-decoration: none;
+}
+
+/* Very light blue when the mouse is over it (blue words 5.2:1 / 6.8:1 on it) */
+.employer-banner-button:hover {
+  background-color: var(--soft);
+}
+
+.employer-banner-button:focus-visible {
+  outline: 3px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+/* Being checked: light amber, with an amber bar and picture */
+.employer-banner-waiting {
+  background-color: var(--tag-amber-bg);  /* navy words on it: 13.8:1 light / 12.4:1 dark */
+  border-color: var(--tag-amber-bg);      /* the edge disappears into the fill... */
+  border-left-color: var(--tag-amber-text); /* ...except the bar */
+}
+
+.employer-banner-waiting .employer-banner-icon {
+  color: var(--tag-amber-text);           /* 6.6:1 light / 8.7:1 dark on the amber (pictures need 3:1) */
+}
+
+/* Verified (the first time): light green, with a green bar and picture */
+.employer-banner-verified {
+  background-color: var(--tag-green-bg);  /* navy words on it: 13.3:1 light / 12:1 dark */
+  border-color: var(--tag-green-bg);
+  border-left-color: var(--tag-green-text);
+}
+
+.employer-banner-verified .employer-banner-icon {
+  color: var(--tag-green-text);           /* 5.7:1 light / 8.6:1 dark on the green */
+}
+
+/* Not verified, or paused: the white box, with a red bar and picture */
+.employer-banner-problem {
+  background-color: var(--card);          /* navy words on it: 15.5:1 light / 14.2:1 dark */
+  border-left-color: var(--signup-error);
+  box-shadow: var(--shadow-card);         /* the soft shadow, like the other boxes */
+}
+
+.employer-banner-problem .employer-banner-icon {
+  color: var(--signup-error);             /* 8.2:1 light / 8.2:1 dark on the box */
+}
+
+/* Verified, after the first time: a small green tag with a check mark */
+.employer-verified-badge {
+  display: inline-flex;               /* the check mark and the words in a row */
+  align-items: center;
+  gap: 6px;
+  padding: 4px 12px 4px 8px;          /* space inside: top, right, bottom, left */
+  border-radius: var(--radius-pill);  /* pill shape (it's short, so it never wraps) */
+  background-color: var(--tag-green-bg);
+  color: var(--tag-green-text);       /* green words (5.7:1 light / 8.6:1 dark) */
+  font-size: 14px;
+  font-weight: 700;
+}
+
+/* The badge's check mark is a little smaller than the banner's pictures */
+.employer-verified-badge .employer-banner-icon {
+  width: 18px;
+  height: 18px;
+  margin-top: 0;
+}
+
+/* Phones: a little less space inside the banner */
+@media (max-width: 640px) {
+  .employer-banner {
+    padding: 14px;
+    gap: 10px;
+  }
+}
+
+
+/* ---------- Employer pages: company profile ----------
+   The Company profile page (CompanyProfile.jsx, yoursite.com/employer/company):
+   the form in two parts, each box tagged with who sees it, and a preview of
+   the "Posted by ..." line students will see. */
+
+/* "Loading your company profile..." and "Couldn't load it" + Try again */
+.employer-company-status {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;     /* the button only as wide as its words */
+  gap: 12px;
+  color: var(--muted);         /* gray-blue (7.4:1 light / 10.1:1 dark on the page) */
+}
+
+/* "Your account is paused, so ..." above a read-only form */
+.employer-company-readonly {
+  margin-bottom: 16px;
+  font-weight: 600;
+  color: var(--text);          /* navy (14.7:1 / 15.7:1 on the page) */
+}
+
+/* The form: its two parts stacked */
+.employer-company-form {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;                   /* space between the two parts */
+}
+
+/* One part ("Your organization"): a white box */
+.employer-company-group {
+  padding: 8px 24px 20px;               /* space inside (the title adds its own space on top) */
+  background-color: var(--card);        /* white (light) / a lighter navy (dark) */
+  border: 1px solid var(--line);        /* a very light edge */
+  border-radius: var(--radius-box);     /* rounded corners */
+  box-shadow: var(--shadow-card);       /* the soft shadow */
+}
+
+/* The part's title. A <legend> is drawn ON the box's top line by default;
+   "float" moves it inside the box instead (like the Settings page's) */
+.employer-company-legend {
+  float: left;                 /* moves it inside the box */
+  width: 100%;                 /* on a line of its own */
+  padding-top: 12px;           /* space above it, inside the box */
+  font-size: 19px;
+  font-weight: 700;
+  color: var(--text);          /* navy (15.5:1 / 14.2:1 on the box) */
+}
+
+/* Whatever comes after the title starts on a new line ("clear" undoes the float) */
+.employer-company-legend + * {
+  clear: both;
+}
+
+/* One box with its label, hint, and messages */
+.employer-company-field {
+  margin-top: 18px;            /* space between boxes */
+}
+
+/* The label: the name of the box, then its "who sees it" tag. They wrap onto
+   two lines on phones */
+.employer-company-label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;                /* space between the name and the tag (rows, then side by side) */
+  font-weight: 700;
+  color: var(--text);          /* navy (15.5:1 / 14.2:1) */
+}
+
+/* The "who sees it" tag. Its words say it, so the color is extra (WCAG) */
+.employer-field-tag {
+  display: inline-block;
+  padding: 2px 10px;                  /* space inside */
+  border-radius: var(--radius-pill);  /* pill shape */
+  font-size: 13px;
+  font-weight: 600;
+}
+
+/* "Shown to students": light blue */
+.employer-field-tag-students {
+  background-color: var(--tag-blue-bg);
+  color: var(--tag-blue-text);        /* blue words (6.7:1 light / 7.4:1 dark) */
+}
+
+/* "Only ScoutSearch sees this": light gray-blue */
+.employer-field-tag-us {
+  background-color: var(--soft);
+  color: var(--subtle);               /* softer gray-blue (5.2:1 light / 6.2:1 dark on it) */
+}
+
+/* The small line under a label (and the letter count under About) */
+.employer-company-hint {
+  margin: 2px 0 6px;
+  max-width: 70ch;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--subtle);         /* softer gray-blue (5.8:1 light / 7.3:1 dark on the box) */
+}
+
+/* The boxes you type into, and the size list */
+.employer-company-input {
+  display: block;
+  width: 100%;                       /* as wide as the part */
+  padding: 8px 12px;                 /* space between the words and the edge */
+  font: inherit;                     /* boxes don't copy the page's font on their own */
+  font-size: 16px;                   /* 16px also stops phones from zooming in */
+  color: var(--text);                /* navy (15.5:1 / 14.2:1) */
+  background-color: var(--card);     /* the same color as the part around it */
+  border: 1px solid var(--border);   /* gray-blue line (3.5:1 / 3.3:1, WCAG) */
+  border-radius: 8px;                /* rounded corners */
+}
+
+/* About has several lines: it can be made taller, but not wider than the page */
+textarea.employer-company-input {
+  resize: vertical;
+  line-height: 1.5;
+}
+
+/* The size list: room on the right for the browser's arrow */
+.employer-company-select {
+  padding-right: 32px;
+}
+
+/* A locked or read-only box: a light blue fill, so it looks different from
+   the boxes you can type in (and the words under it say why) */
+.employer-company-input:read-only:not(select) {
+  background-color: var(--soft);     /* navy words on it: 13.8:1 / 12:1 */
+}
+
+/* Keyboard and click focus: a clear blue outline (WCAG) */
+.employer-company-input:focus-visible {
+  outline: 3px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+/* A box with a problem gets a thicker red line, so it doesn't rely on color alone (WCAG) */
+.employer-company-input[aria-invalid="true"] {
+  border-color: var(--signup-error);
+  border-width: 2px;
+}
+
+/* "Locked because your organization is verified. Ask us to change it ..." */
+.employer-company-locked {
+  margin-top: 4px;
+  font-size: 14px;
+  color: var(--muted);          /* gray-blue (7.8:1 / 9.1:1 on the box) */
+}
+
+/* The team's email in it: blue AND underlined (WCAG) */
+.employer-company-locked a {
+  color: var(--link);           /* 5.9:1 / 8:1 */
+  text-decoration: underline;
+}
+
+/* Save and its message, side by side (wrapping on phones) */
+.employer-company-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+/* "Saved." next to the button */
+.employer-company-message {
+  color: var(--text);           /* navy (14.7:1 / 15.7:1 on the page) */
+  font-weight: 600;
+}
+
+/* "How students see you": the preview under the form */
+.employer-company-preview {
+  margin-top: 28px;
+}
+
+/* Its title */
+.employer-company-preview-title {
+  font-size: 19px;
+  font-weight: 700;
+  color: var(--text);           /* navy (14.7:1 / 15.7:1 on the page) */
+}
+
+/* The example card. Dashed edge: it's a preview, not something to click */
+.employer-company-preview-card {
+  margin-top: 10px;
+  margin-bottom: 8px;
+  padding: 16px 18px;
+  background-color: var(--card);           /* white (light) / a lighter navy (dark) */
+  border: 1px dashed var(--border);        /* dashed gray-blue line (3.5:1 / 3.3:1) */
+  border-radius: 12px;
+}
+
+/* "Posted by Acme Bakery · Verified employer" */
+.employer-company-preview-line {
+  color: var(--muted);          /* gray-blue (7.8:1 / 9.1:1) */
+  overflow-wrap: anywhere;      /* a long name wraps */
+}
+
+/* The organization's name in it */
+.employer-company-preview-line strong {
+  color: var(--text);
+}
+
+/* "bakery.com · Boston, MA" */
+.employer-company-preview-facts {
+  margin-top: 2px;
+  font-size: 14px;
+  color: var(--subtle);         /* softer gray-blue (5.8:1 / 7.3:1) */
+  overflow-wrap: anywhere;
+}
+
+/* The About text: at most 3 lines, so the preview stays short */
+.employer-company-preview-about {
+  margin-top: 8px;
+  font-size: 15px;
+  line-height: 1.5;
+  color: var(--muted);          /* gray-blue (7.8:1 / 9.1:1) */
+  display: -webkit-box;         /* these three lines cut it off after 3 lines with "..." */
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+/* Phones: less space inside each part */
+@media (max-width: 640px) {
+  .employer-company-group {
+    padding: 6px 16px 18px;
+  }
+}
+
 
 /* ---------- Revamp: shared look ---------- */
 /* The 2026-11 revamp (inspired by Stripe) for every page at once: white boxes

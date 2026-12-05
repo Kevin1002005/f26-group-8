@@ -25,6 +25,14 @@ export type TokenPayload = { id: string; email: string | null };
 export type Role = "student" | "employer" | "admin";
 const ROLES: Role[] = ["student", "employer", "admin"];
 
+// where an employer account stands (profiles.employer_status, sql/employer-portal.sql step 1):
+//   awaiting   waiting for an admin to check the organization (company profile and drafts only)
+//   verified   checked: may manage their own listings (each listing still needs an admin's OK)
+//   rejected   an admin said no, with a reason: read-only, may fix the profile and ask again
+//   suspended  stopped by an admin: read-only, every listing taken down
+// null for students and admins (only employers have a state)
+export type EmployerStatus = "awaiting" | "verified" | "rejected" | "suspended";
+
 // TypeScript only knows the fields Express gives a request (req.body, req.params...).
 // this tells it that a request can also have these fields.
 // "declare global" adds to Express's own description of a request instead of making a new one.
@@ -32,12 +40,15 @@ const ROLES: Role[] = ["student", "employer", "admin"];
 //   user              set by authenticateToken
 //   role              set by requireRole
 //   employerVerified  set by requireRole (true once an admin has verified this employer)
+//   employerStatus    set by requireRole (see EmployerStatus above), so each employer route can
+//                     check what this account may do right now (e.g. a suspended one: nothing)
 declare global {
   namespace Express {
     interface Request {
       user?: TokenPayload;
       role?: Role;
       employerVerified?: boolean;
+      employerStatus?: EmployerStatus | null;
     }
   }
 }
@@ -122,10 +133,12 @@ export function requireRole(...allowed: Role[]) {
       return res.status(500).json({ error: "Server error" });
     }
 
-    // look up this person's role. .maybeSingle() gives null (not an error) if there's no row
+    // look up this person's role. .maybeSingle() gives null (not an error) if there's no row.
+    // employer_status too (2026-12-05, the employer portal): it's read in the same question, so
+    // employer routes don't have to ask the database again
     const { data: profile, error } = await supabase
       .from("profiles")
-      .select("role, employer_verified")
+      .select("role, employer_verified, employer_status")
       .eq("id", req.user.id)
       .maybeSingle();
 
@@ -146,6 +159,8 @@ export function requireRole(...allowed: Role[]) {
     // (for example, an admin may edit any job, but an employer only their own)
     req.role = profile.role;
     req.employerVerified = profile.employer_verified;
+    // (?? null: the database keeps it null for anyone who isn't an employer)
+    req.employerStatus = profile.employer_status ?? null;
     next();
   };
 }

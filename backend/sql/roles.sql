@@ -1,6 +1,5 @@
 -- plans.md Task R1. Paste this whole file into Supabase -> SQL Editor -> Run.
--- Run it AFTER jobs.sql: verify_employer below changes rows in the jobs table,
--- so that table should exist before anyone can call it.
+-- Run it AFTER jobs.sql (the setup order in DEVELOPMENT.md), and employer-portal.sql after it.
 -- Safe to run more than once: "if not exists" / "create or replace" skip or redo what's already there.
 
 
@@ -20,32 +19,22 @@ alter table public.profiles
 
 
 -- 2. R1b: an admin runs this to verify an employer.
--- it marks the employer as verified and opens every job they posted that was waiting.
--- closed jobs stay closed.
+-- CHANGED 2026-12-05 (the employer portal, decision D26): it used to mark the employer as verified
+-- AND open every job they posted that was waiting, without anyone reading those jobs. Now verifying
+-- opens nothing: an admin approves each listing on its own. It hands the work to
+-- set_employer_status in employer-portal.sql (which also writes the admin log), so this is the
+-- same body as there: running this file again can't bring the old "opens every job" version back.
+-- (Postgres only looks for set_employer_status when this runs, so it's fine that employer-portal.sql
+-- comes later in the setup order. Run before that file exists, it fails instead of opening anything)
 create or replace function public.verify_employer(employer_id uuid)
 returns void
 language plpgsql
--- an empty search_path means every table name below has to say "public." in front,
--- so nobody can trick the function into using a different table with the same name.
+-- an empty search_path means every name below has to say "public." in front,
+-- so nobody can trick the function into using a different table or function with the same name.
 set search_path = ''
 as $$
 begin
-  update public.profiles
-     set employer_verified = true
-   where id = employer_id
-     and role = 'employer';
-
-  -- "found" is false if the update above changed no rows: a typo in the id,
-  -- or the person isn't an employer. stop with a clear message instead of doing nothing.
-  if not found then
-    raise exception 'No employer profile with id %', employer_id;
-  end if;
-
-  update public.jobs
-     set status = 'open'
-   where posted_by = employer_id
-     and source = 'employer'
-     and status = 'pending';
+  perform public.set_employer_status(employer_id, 'verified');
 end;
 $$;
 
@@ -66,6 +55,8 @@ revoke execute on function public.verify_employer(uuid) from public, anon, authe
 --
 --   verify an employer: find their id in Table Editor -> profiles, then
 --     select public.verify_employer('paste-their-id-here');
+--   (or set_employer_status, which can also reject or suspend: see the end of employer-portal.sql.
+--   Either way their listings stay as they are until an admin approves each one)
 --
 --   make someone an admin: only ever by hand, here in the SQL Editor
 --     update public.profiles set role = 'admin' where id = 'paste-their-id-here';

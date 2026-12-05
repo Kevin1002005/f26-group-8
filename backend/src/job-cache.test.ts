@@ -1,6 +1,6 @@
 // Tests for Opportunities' kept copy of the open jobs (openJobs / forgetOpenJobs in jobs.ts),
-// with the copy turned ON (routes.test.ts turns it off). They check that a change an employer
-// or admin makes shows up right away, and that changes can't make the server load every job
+// with the copy turned ON (routes.test.ts turns it off). They check that a change (like deleting an
+// employer's account) shows up right away, and that changes can't make the server load every job
 // many times at once. Against the fake Supabase (fake-supabase.ts): no real database.
 // run them:   cd backend  &&  npm test
 import { test, after, beforeEach } from 'node:test';
@@ -16,10 +16,12 @@ process.env.SUPABASE_URL = fake.url;
 process.env.SUPABASE_SECRET_KEY = 'not-a-real-key';
 process.env.JOBS_CACHE_SECONDS = '300';
 const { default: jobsRouter, openJobs, forgetOpenJobs } = await import('./jobs.js');
+const { default: accountRouter } = await import('./account.js');
 
 const app = express();
 app.use(express.json());
 app.use('/api/jobs', jobsRouter);
+app.use('/api/account', accountRouter);
 const server = app.listen(0);
 const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 
@@ -73,33 +75,26 @@ test('the copy really is kept: a job added behind the server\'s back doesn\'t sh
   assert.ok((await opportunities(reader.token)).includes(sneaky.id));
 });
 
-test('posting, changing, closing, and deleting an open job all show on Opportunities right away', async () => {
+// (Anthony's test that posting, changing, closing, and deleting a job through the JB5 routes shows
+// right away was here. Those routes were removed on 2026-12-05; the employer portal's listing
+// routes get the same test when they're built, packages P5 and P8)
+test('deleting an employer\'s account takes their open listings off Opportunities right away (account.ts)', async () => {
   const reader = newUser();
   const boss = newUser();
   addProfile(boss.id, { role: 'employer', company_name: 'Acme', employer_verified: true });
-  const staff = newUser();
-  addProfile(staff.id, { role: 'admin' });
+  // an approved, open listing of theirs, and an imported job
+  const listing = addOpenJob({ source: 'employer', posted_by: boss.id, external_id: null, organization: 'Acme', version: 1, approved_version: 1 });
   const other = addOpenJob();
-  await opportunities(reader.token);
+  // Opportunities now keeps a copy with the listing in it, for 5 minutes
+  assert.ok((await opportunities(reader.token)).includes(listing.id));
 
-  // a verified employer's new job
-  const posted = await call('POST', '/api/jobs', boss.token, { title: 'Design Intern', type: 'internship', level: 'college' });
-  assert.equal(posted.status, 201);
-  const id = posted.body.job.id;
-  assert.ok((await opportunities(reader.token)).includes(id));
-
-  // a change to it
-  await call('PATCH', `/api/jobs/${id}`, boss.token, { title: 'Product Design Intern' });
-  const shown = (await call('GET', '/api/jobs/for-me', reader.token)).body.jobs.find((j: { id: string }) => j.id === id);
-  assert.equal(shown.title, 'Product Design Intern');
-
-  // closing it
-  assert.equal((await call('POST', `/api/jobs/${id}/close`, boss.token)).status, 200);
-  assert.ok(!(await opportunities(reader.token)).includes(id));
-
-  // an admin deleting an open imported job
-  assert.equal((await call('DELETE', `/api/jobs/${other.id}`, staff.token)).status, 204);
-  assert.ok(!(await opportunities(reader.token)).includes(other.id));
+  assert.equal((await call('DELETE', '/api/account', boss.token)).status, 204);
+  // the listing went with the account (jobs.posted_by is "on delete cascade")...
+  assert.equal(tables.jobs!.some((j) => j.id === listing.id), false);
+  // ...and the kept copy was forgotten, so students stop seeing it on the next request
+  const shown = await opportunities(reader.token);
+  assert.ok(!shown.includes(listing.id));
+  assert.ok(shown.includes(other.id));
 });
 
 test('a change while the jobs are loading isn\'t lost: the old load isn\'t kept', async () => {

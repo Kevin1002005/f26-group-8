@@ -7,7 +7,7 @@ Oasis NEU group project: a social/networking web app with a React frontend and a
 Two separate npm projects, each with its own `package.json` and `node_modules`:
 
 - `frontend/` — React 19 + Vite + Tailwind 4, routing with `react-router`. Pages in `src/pages/`, shared components in `src/components/`, routes in `src/App.jsx`.
-- `backend/` — Express 5 + TypeScript (ESM, run with `tsx`, no build step), Supabase (Postgres) for data, Supabase Auth for logging in (Google, or email and password).
+- `backend/` — Express 5 + TypeScript (ESM, run with `tsx`, no build step), Supabase (Postgres) for data, Supabase Auth for logging in (Google only, since 2026-12-06: no email-and-password accounts).
   - `src/app.ts` — server entry, port 3000
   - `src/auth.ts` — `/api/auth/me` (the old `/auth/signup` and `/auth/login` were deleted in plans.md S5)
   - `src/middleware.ts` — `authenticateToken` (checks the Supabase token in the Bearer header), `requireRole`

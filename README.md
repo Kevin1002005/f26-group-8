@@ -25,7 +25,7 @@
 
 Most job boards and college career sites leave high school students out, and many students have never applied for a job before. ScoutSearch is a free job board that meets them where they are. It gathers internships, co-ops, research positions, and pre-college programs in one place, explains in plain language what each one asks for, and shows every student which openings they're actually eligible for. College students looking for co-ops and internships get the same tools.
 
-Under the hood, a React app on Vercel talks to an Express and TypeScript API on Render, with data and logins in Supabase. A scheduled GitHub Actions job imports new listings, and an optional AI model tags each one with the majors and skills it fits. Employer accounts, where companies post their own jobs after an admin verifies them, are built in the API; their pages are still to come.
+Under the hood, a React app on Vercel talks to an Express and TypeScript API on Render, with data and logins in Supabase. A scheduled GitHub Actions job imports new listings, and an optional AI model tags each one with the majors and skills it fits. Employer accounts, where companies post their own jobs, have their own pages: an admin checks each organization and approves every listing before students see it.
 
 
 ### ✍️ Authors
@@ -36,7 +36,7 @@ ScoutSearch is built by Group 8 of [Oasis @ Northeastern](https://github.com/Oas
 ## 🚀 Usage
 
 1. **Look around first.** Open Opportunities and browse real listings without an account. The About page walks through an example search.
-2. **Sign up** with email or Google. A short welcome guide asks for your school, grade or year, major, and what you're looking for.
+2. **Sign up** with Google (the only way in). A short welcome guide asks for your school, grade or year, major, and what you're looking for.
 3. **Find your matches.** Filter, sort by Best fit, read why each listing matches you, and check *Can I apply?* before you start.
 4. **Save and apply.** Save a listing to your tracker. Apply opens the company's own site, and you move the card from saved to preparing to submitted.
 5. **Build your resume.** Fill in the Resume builder, keep a version for each kind of job, and download it as a PDF.

@@ -5,7 +5,7 @@ description: Test the backend's login check (authenticateToken, requireRole) and
 
 # Test logging in and the account routes
 
-Logging in is Supabase Auth (Google, or email and password), done by the frontend. The backend
+Logging in is Supabase Auth (Google only, since 2026-12-06), done by the frontend. The backend
 never sees a password: it only checks the Supabase token the frontend sends as
 `Authorization: Bearer <token>` (`authenticateToken` in `backend/src/middleware.ts`).
 The old `/auth/signup`, `/auth/login`, and `JWT_KEY` were deleted in `backend/plans.md` Task S5.

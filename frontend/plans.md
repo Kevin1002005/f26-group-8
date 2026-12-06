@@ -58,6 +58,9 @@ Decisions needed (from the Phase Two Plan doc; tasks that wait on one say so)
     [x] D1. Email and password boxes: A remove, B Supabase email login (proposed), C keep custom login
             Decided 2026-11-14 (Kevin): B. Supabase stores the accounts; Google is the other way in.
             Built as F9. The backend's own /auth/signup and /auth/login are no longer used (S5)
+            Changed 2026-12-06 (Kevin): Google only. Sign up and Log in are just "Continue with
+            Google"; the email-and-password forms, "Forgot your password?", ResetPassword.jsx, and
+            Settings' Change password were removed, and Supabase's Email provider is turned off
     [ ] D2. The permissions table (Access Roles doc + the new rows in the Phase Two doc)
     [ ] D3. Does ScoutCoach's AI fit the $0 budget? (blocks F16 and B10 only)
     [ ] D4. Owners for the new pages (F1-F6). Roemer took F2 and F4; F1, F5, F6 still need one
@@ -593,7 +596,8 @@ Done outside this plan (2026-11-14)
       (/api/student-profile/me, backend/sql/student_profiles.sql), and new accounts go through
       the welcome guide (/welcome) first. Education, experience, and projects come from the resume.
       The Feed's posts are still examples from other people.
-    - Passwords, both cases (Kevin):
+    - Passwords, both cases (Kevin). (REMOVED 2026-12-06: logging in is Google only, so the
+      Change password form and the reset page below are gone; kept here as history):
       logged in -> Settings -> Account -> Change password (new + confirm, supabase.auth.updateUser;
       Google users can add a password this way). Logged out -> Log in -> "Forgot your password?"
       emails a link to that account's address -> /reset-password. Optional, for Anthony:

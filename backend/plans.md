@@ -415,7 +415,8 @@ Employer portal (started 2026-12-05) - employers post their own listings, an adm
             verification or a long unique password. Set role = 'admin' on it by hand in the SQL
             Editor, on that account only
         [ ] 2FA on the Supabase dashboard
-        [ ] "Confirm email" stays on; add /login?next=employer to Supabase's Redirect URLs
+        [x] Email login turned off in Supabase (logging in is Google only, 2026-12-06), and
+            /login?next=employer allowed in Supabase's Redirect URLs (Kevin, 2026-12-06)
         [ ] K1: pick a team contact email (teamEmail in frontend/src/data/legal.js, empty until then)
             before employers are invited (end of M5)
         [ ] from the build plan: commit the About.jsx change; Roemer's OK for the Discovery changes

@@ -140,7 +140,7 @@ A project that once ran the old `feed.sql` still has `posts`, `post_comments`, `
 ### 3. Configure Supabase Auth
 
 - **Authentication → URL Configuration:** set the Site URL to `http://localhost:5173` and add `http://localhost:5173/**` as a redirect URL.
-- **Authentication → Sign In / Providers:** turn on Email, and keep **Confirm email** on. Google is optional.
+- **Authentication → Sign In / Providers:** turn on **Google** (it needs a Google Cloud OAuth client: follow Supabase's "Login with Google" guide) and turn **Email** off. Logging in is Google only (decided 2026-12-06): there's no email-and-password sign up, log in, or password reset.
 
 ### 4. Add environment variables
 
@@ -231,7 +231,7 @@ Routes are defined in `frontend/src/App.jsx`. `RequireLogin` sends logged-out vi
 | Path | Page | Who can open it |
 |---|---|---|
 | `/about` | About (`/` redirects here) | Everyone |
-| `/login`, `/signup`, `/reset-password` | Log in, sign up (with the Student / Employer choice), password reset | Everyone |
+| `/login`, `/signup` | Log in and sign up with Google (sign up has the Student / Employer choice). `/reset-password` only sends old reset links to Log in | Everyone |
 | `/privacy-policy`, `/cookie-policy`, `/terms-of-service` | Legal pages | Everyone |
 | `/discovery` | Opportunities | Everyone (guests see the public list; employers and admins see it the way a guest does) |
 | `/home` | Sends you to your own home page | Logged in |
@@ -514,17 +514,17 @@ Under **Authentication → URL Configuration**:
 
 - **Site URL:** the live Vercel address.
 - **Redirect URLs:** keep `http://localhost:5173/**` and add `https://YOUR-PROJECT.vercel.app/**`.
-- **Preview deployments:** don't add a wildcard such as `https://*-YOUR-VERCEL-ACCOUNT.vercel.app/**`. Supabase sends password-reset and Google login codes to any address on this list, so a wildcard trusts every address that matches it. To test login on a preview, add that one preview's exact address temporarily, or use a separate Supabase project for previews.
+- **Preview deployments:** don't add a wildcard such as `https://*-YOUR-VERCEL-ACCOUNT.vercel.app/**`. Supabase sends Google login codes to any address on this list, so a wildcard trusts every address that matches it. To test login on a preview, add that one preview's exact address temporarily, or use a separate Supabase project for previews.
 
-Login, sign-up, and password reset send people back to the address they started on, so it has to be on this list.
+Logging in and signing up with Google send people back to `/login` on the site they started on (`/login?next=employer` for employers), so those addresses have to be on this list.
 
 ### 5. Security checklist
 
 These settings live in the dashboards, not the code, so someone with access needs to check them (from the 2026-11-17 security audit):
 
-- [ ] **Supabase → Authentication → Attack Protection:** turn on CAPTCHA (Cloudflare Turnstile is free). Without it, fake sign-ups or reset requests can use up the project's hourly email allowance, and real students get no emails.
+- [ ] **Supabase → Authentication → Attack Protection:** CAPTCHA isn't needed while logging in is Google only. Supabase's CAPTCHA protects email sign-up, log in, and password reset, which are turned off; Google checks every Google login itself. If email login ever comes back, turn CAPTCHA on (Cloudflare Turnstile is free), following the note below.
   > Turn CAPTCHA on **only after** the frontend sends a `captchaToken` in `signUp`, `signInWithPassword`, and `resetPasswordForEmail`, and the Turnstile address is added to the CSP in `frontend/vercel.json`. With CAPTCHA on and no token, Supabase rejects every sign-up and login.
-- [ ] **Supabase → Authentication → Sign In / Providers → Email:** keep **Confirm email** on, so nobody can sign up with someone else's address.
+- [ ] **Supabase → Authentication → Sign In / Providers → Email:** turned **off** (logging in is Google only, 2026-12-06). Google has already checked every account's email address, so nobody can sign up with someone else's. Turning it off also locks out email-and-password accounts made before the switch, unless their email is a Google account.
 - [ ] **Supabase → Authentication → URL Configuration:** no wildcard redirect URLs.
 - [ ] **Supabase → Project Settings → Data API:** note the **Max Rows** value (1000 by default).
 - [ ] **Old password login:** `/auth/signup` and `/auth/login` were removed (`backend/plans.md`, Task S5). Redeploy Render so they're gone from the live API too, then run `backend/sql/drop-old-users.sql` to drop the table they used.
@@ -532,7 +532,7 @@ These settings live in the dashboards, not the code, so someone with access need
 **Before employers are invited (the employer portal).** An admin account can verify employers and approve what students see, so it gets more protection than a normal login. Until the admin page has its own two-step login (planned for later), Kevin checks these (the security review's conditions, decision D24):
 
 - [ ] **A separate admin account:** not the account used as a student or for testing.
-- [ ] **That account's login is strong:** Google 2-step verification if it logs in with Google, otherwise a long password that isn't used anywhere else.
+- [ ] **That account's login is strong:** Google 2-step verification on the Google account it logs in with.
 - [ ] **Supabase dashboard:** two-factor authentication on, for everyone with access to the project.
 - [ ] **Make it an admin by hand, and only that account.** No route can make anyone an admin. In the SQL Editor:
 
@@ -540,8 +540,8 @@ These settings live in the dashboards, not the code, so someone with access need
   update public.profiles set role = 'admin' where id = '<admin-account-id>';
   ```
 
-- [ ] **Supabase → Authentication → URL Configuration:** the live site's `/login?next=employer` is allowed. Sign up sends employers there after the confirm-email link and after Google. The `https://YOUR-PROJECT.vercel.app/**` entry covers it; if the list has exact addresses instead, add `https://YOUR-PROJECT.vercel.app/login?next=employer`.
-- [ ] **Confirm email** is still on (see above). Admins check an employer's confirmed login email, so it has to be one the employer really owns.
+- [ ] **Supabase → Authentication → URL Configuration:** the live site's `/login?next=employer` is allowed. Sign up sends employers there after Google. The `https://YOUR-PROJECT.vercel.app/**` entry covers it; if the list has exact addresses instead, add `https://YOUR-PROJECT.vercel.app/login?next=employer`.
+- [ ] **Email login** is still off (see above). Admins check an employer's login email, and with Google only it's an address Google has checked, so it's one the employer really owns.
 - [ ] **A team contact email** is chosen and filled in as `teamEmail` in `frontend/src/data/legal.js`. The About page reads it, and the employer pages and the admin page's "Email this employer" button will too. Until then it's empty and no email is shown.
 - [ ] **After running `employer-portal.sql`** (and after every time it's run again): its functions must not be callable with the publishable key. Call one the way a browser could, with placeholders replaced (the all-zeros id matches no account, so nothing can change even if the check fails):
 

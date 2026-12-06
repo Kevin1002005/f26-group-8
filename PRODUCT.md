@@ -31,7 +31,7 @@ It tells each student whether they can apply, not just what's open: every listin
 - **Navigation:** the top bar links to Opportunities, My applications, Resume, and My info. Settings and Log out are in the account menu.
 - **Applying:** Apply opens the hiring organization's own site; ScoutSearch doesn't take applications itself. Students track their progress in the Application tracker, in three columns: saved, preparing, and submitted.
 - **Listings:** imported automatically every 6 hours from company job boards, government sources, and community-maintained GitHub lists (`backend/src/job-sources/`), and on demand with the Refresh button on Opportunities. Students can also have an AI search the web for more; only postings confirmed on the hiring site are kept.
-- **Accounts:** email and password, or Google, through Supabase Auth. Profiles, resumes, and the tracker are saved to the account and are the same on every device.
+- **Accounts:** Google sign-in only ("Continue with Google"), through Supabase Auth. There are no passwords to make or reset (decided 2026-12-06). Profiles, resumes, and the tracker are saved to the account and are the same on every device.
 
 ## Capabilities and Constraints
 

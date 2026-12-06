@@ -32,7 +32,6 @@ import SiteFooter from "./components/SiteFooter.jsx";
 // (lazy() needs the page file to use "export default", which all of ours do.)
 const Login = lazy(() => import("./pages/Login.jsx"));
 const Signup = lazy(() => import("./pages/Signup.jsx"));
-const ResetPassword = lazy(() => import("./pages/ResetPassword.jsx"));
 // The My info page (it was "Edit profile", so the file keeps that name)
 const EditProfile = lazy(() => import("./pages/EditProfile.jsx"));
 const Settings = lazy(() => import("./pages/Settings.jsx"));
@@ -179,10 +178,10 @@ function App() {
           <Route path="/login" element={<Login />} />
           {/* yoursite.com/signup shows the Signup page */}
           <Route path="/signup" element={<Signup />} />
-          {/* yoursite.com/reset-password is where the "reset your password" email
-              link lands. It's out here (not inside RequireLogin) because people
-              who forgot their password aren't logged in */}
-          <Route path="/reset-password" element={<ResetPassword />} />
+          {/* yoursite.com/reset-password used to be where the "reset your password"
+              email link landed. Logging in is Google only now (2026-12-05), so
+              there are no passwords to reset: an old link just goes to Log in */}
+          <Route path="/reset-password" element={<Navigate to="/login" replace />} />
           {/* The legal pages: open to everyone, since people should be able to
               read them before signing up */}
           <Route path="/privacy-policy" element={<DataPolicy />} />

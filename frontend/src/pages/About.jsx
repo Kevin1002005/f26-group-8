@@ -202,7 +202,7 @@ const questions = [
     },
     {
         question: "Is my information safe?",
-        answer: "Yes. We keep your information safe, and your password is scrambled (hashed) before it's saved, so no one can read it, not even our team.",
+        answer: "Yes. We keep your information safe. You log in with your Google account, so ScoutSearch never has your password.",
     },
     {
         question: "What's a co-op?",

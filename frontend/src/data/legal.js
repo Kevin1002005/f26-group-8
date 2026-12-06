@@ -23,9 +23,13 @@ export const legal = {
   // account gives us and who sees it, safety tips for students, and the browser's copy of which
   // kind of account you have. Employers still never see anything about students)
   // This revision also describes weekly Apply press totals and unsaved listing drafts.
-  policyVersion: "2026-12-05.2",
+  // (2026-12-06: logging in is Google only ("Continue with Google"): no email-and-password
+  // sign up or log in, no "Forgot your password?", and no password to change in Settings. The
+  // account section now says Google gives us your email, name, and picture, and that older
+  // email accounts' passwords stay hashed at Supabase)
+  policyVersion: "2026-12-06",
   // The day the policies take effect, like "November 20, 2026"
-  effectiveDate: "December 5, 2026",
+  effectiveDate: "December 6, 2026",
   // Who runs ScoutSearch and is responsible for the data: a person, a student team, or an
   // organization (for example, whether it's Oasis @ Northeastern or the team members)
   operator: "the ScoutSearch team, a student team formed in Oasis at Northeastern University",
@@ -51,7 +55,7 @@ export const legal = {
 export const services = [
   {
     name: "Supabase",
-    what: "Accounts and logins (email, a scrambled \"hash\" of your password, and your name and picture if you use Google), and the database with your Application tracker, resumes, and profile (for an employer account: the company profile and listings).",
+    what: "Accounts and logins (your email, name, and picture from Google, and for accounts made before Google-only log in, a scrambled \"hash\" of the password), and the database with your Application tracker, resumes, and profile (for an employer account: the company profile and listings).",
     region: "the United States (US East, North Virginia)", // Supabase -> Project Settings -> General -> Region
     link: "https://supabase.com/privacy",
   },

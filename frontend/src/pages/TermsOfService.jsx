@@ -46,9 +46,9 @@ const sections = [
     title: "Your account",
     body: (
       <ul>
-        <li>Give accurate information, and keep your password to yourself.</li>
+        <li>Give accurate information, and keep the Google account you log in with secure.</li>
         <li>One person per account. You're responsible for what happens on yours.</li>
-        <li>If you think someone else got into your account, change your password and tell us.</li>
+        <li>If you think someone else got into your account, secure your Google account (change its password) and tell us.</li>
       </ul>
     ),
   },

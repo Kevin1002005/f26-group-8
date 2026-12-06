@@ -50,7 +50,7 @@ const sections = [
       <>
         <h3>What you give us</h3>
         <ul>
-          <li><strong>Your account:</strong> your email address and password. Supabase, our login service, stores your password only as a scrambled "hash" that can't be turned back into the password. If you use "Continue with Google", Google also gives us your name and profile picture.</li>
+          <li><strong>Your account:</strong> you log in with Google ("Continue with Google"), which gives us your email address, name, and profile picture. We never see your Google password. (Accounts made with an email and password before we switched to Google-only log in still have that password kept by Supabase, our login service, only as a scrambled "hash" that can't be turned back into the password.)</li>
           <li><strong>Your profile:</strong> what you fill in on the welcome guide or on My info: your name, whether you're in high school or college, school, graduation year, major, city, what kind of position you're looking for, and your skills.</li>
           <li><strong>Your Application tracker:</strong> the jobs you save, which column each one is in, your notes and details on them (a link, a short status, the date you applied), and any jobs you add from other websites.</li>
           <li><strong>Your resumes:</strong> whatever you type into the Resume builder (you can keep up to 5, each with a name only you see), like your name, contact details, education, experience, projects, and skills. Please don't put very sensitive information (like a Social Security number) in it: a resume never needs it.</li>
@@ -86,7 +86,6 @@ const sections = [
       <>
         <ul>
           <li>To run your account and the features you use: logging in, saving your profile, tracker, and resumes, and showing them on any device you log in on.</li>
-          <li>To send emails you ask for, like a password reset link (Supabase sends these).</li>
           <li>For employer accounts: to check that your organization is real and that each listing follows our rules before students see it, to show your approved listings, and to contact you about your account or listings.</li>
           <li>To keep the site secure and working, for example by finding and stopping misuse.</li>
         </ul>

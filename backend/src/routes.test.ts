@@ -360,6 +360,24 @@ test('/for-me never includes posted_by either', async () => {
   assert.equal('posted_by' in listed, false);
 });
 
+// NEW 2026-12-06 (Anthony): Opportunities' "Verified employers only" box (?source=employer)
+test('?source=employer lists only jobs posted on ScoutSearch, for guests and students', async () => {
+  const boss = employer(true);
+  const posted = addJob({ source: 'employer', posted_by: boss.id, external_id: null, status: 'open', organization: 'Acme' });
+  addJob({ organization: 'Outside Co' });   // an imported one (source 'greenhouse')
+  const account = student();
+  for (const path of ['/api/jobs', '/api/jobs/for-me']) {
+    // without it, both show
+    const all = await call('GET', path, { token: account.token });
+    assert.equal(all.body.jobs.length, 2, path);
+    const only = await call('GET', path + '?source=employer', { token: account.token });
+    assert.equal(only.status, 200, path);
+    assert.deepEqual(only.body.jobs.map((row: { id: string }) => row.id), [posted.id], path);
+    // any other source is a 400, like the other filters
+    assert.equal((await call('GET', path + '?source=greenhouse', { token: account.token })).status, 400, path);
+  }
+});
+
 test('Discovery keeps public jobs readable before the employer migration', async () => {
   const job = addJob({ department: 'Production', eligible_years: ['grade-11'], min_age: 16 });
   const account = student();

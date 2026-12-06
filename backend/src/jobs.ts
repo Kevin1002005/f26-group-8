@@ -65,6 +65,12 @@ const PAGE_SIZE = 50;
 // the values each filter allows: TYPES, LEVELS and SETTINGS come from listing-rules.ts (the same
 // lists as the checks in backend/sql/jobs.sql)
 const PAID = ['true', 'false'];
+// NEW 2026-12-06 (Anthony): ?source=employer keeps only the jobs an employer posted on ScoutSearch
+// itself (the employer portal, employer.ts), and leaves out everything the importer brought in from
+// job boards and lists (Greenhouse, SimplifyJobs, USAJOBS...). Opportunities' "Verified employers
+// only" box sends it. 'employer' is the only value on purpose: the other sources are the importer's
+// own business, and nothing on the page needs to pick one of them
+const SOURCES = ['employer'];
 
 // what a uuid looks like: 8-4-4-4-12 hex digits
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -85,14 +91,15 @@ function readFilter(value: unknown, allowed: string[]): string | undefined | nul
 // uses it too)
 
 
-// JB3b: GET /api/jobs?type=&level=&setting=&paid=&q=&page=
+// JB3b: GET /api/jobs?type=&level=&setting=&paid=&source=&q=&page=
 router.get('/', async (req, res) => {
   const type = readFilter(req.query.type, TYPES);
   const level = readFilter(req.query.level, LEVELS);
   const setting = readFilter(req.query.setting, SETTINGS);
   const paid = readFilter(req.query.paid, PAID);
+  const source = readFilter(req.query.source, SOURCES);
 
-  if (type === null || level === null || setting === null || paid === null) {
+  if (type === null || level === null || setting === null || paid === null || source === null) {
     return res.status(400).json({ error: 'Unknown filter value' });
   }
 
@@ -135,6 +142,8 @@ router.get('/', async (req, res) => {
     if (setting) query = query.eq('setting', setting);
     // paid=false means "says it's unpaid". jobs that don't say (null) match neither
     if (paid) query = query.eq('paid', paid === 'true');
+    // only jobs posted on ScoutSearch by an employer (see SOURCES above)
+    if (source) query = query.eq('source', source);
 
     if (level) {
       // a job marked 'both' fits high schoolers AND college students, so it shows up for either
@@ -178,6 +187,7 @@ router.get('/', async (req, res) => {
 // words ("AI" isn't in "maintain"), and sort by how well each job fits you, across ALL the jobs.
 //
 // ?type= &level= &setting= &paid=true   the same as GET /api/jobs
+// &source=employer  only jobs an employer posted on ScoutSearch, not imported ones (see SOURCES)
 // &q=            search words, in the title, company, or location
 // &include=      words the job must mention, with commas between ("python,spanish")
 // &exclude=      words it must NOT mention ("phd,us citizen")
@@ -368,6 +378,7 @@ router.get('/for-me', authenticateToken, requireRole('student'), async (req, res
   const level = readFilter(req.query.level, LEVELS);
   const setting = readFilter(req.query.setting, SETTINGS);
   const paid = readFilter(req.query.paid, PAID);
+  const source = readFilter(req.query.source, SOURCES);
   const posted = readFilter(req.query.posted, ['day', 'week', 'month']);
   const deadline = readFilter(req.query.deadline, ['has', 'soon']);
   const sortChoice = readFilter(req.query.sort, ['newest', 'fit', 'deadline', 'company']);
@@ -380,8 +391,8 @@ router.get('/for-me', authenticateToken, requireRole('student'), async (req, res
   const include = readWords(req.query.include);
   const exclude = readWords(req.query.exclude);
   const hide = readCompanies(req.query.hide);
-  if (type === null || level === null || setting === null || paid === null || posted === null || deadline === null
-    || sortChoice === null || major === null || withinChoice === null || experience === null
+  if (type === null || level === null || setting === null || paid === null || source === null
+    || posted === null || deadline === null || sortChoice === null || major === null || withinChoice === null || experience === null
     || cost === null || nearMeChoice === null || gradeChoice === null
     || include === null || exclude === null || hide === null) {
     return res.status(400).json({ error: 'Unknown filter value' });
@@ -444,7 +455,7 @@ router.get('/for-me', authenticateToken, requireRole('student'), async (req, res
 
   // filter, sort, one page of 50 (each with its fit), and the "see more" suggestions
   const { hiddenForExperience, ...picked } = pickJobs(all, student, {
-    type, level, setting, paid, posted, deadline, q, location, near, within, hide, include, exclude,
+    type, level, setting, paid, source, posted, deadline, q, location, near, within, hide, include, exclude,
     major: majorIgnored ? undefined : major, sort, page, addedSince, experience,
     cost, nearMe, grade: gradeChoice && student.grade !== null ? student.grade : undefined,
   });
@@ -501,6 +512,7 @@ router.get('/picked', authenticateToken, requireRole('student'), async (req, res
 // sort and page too, since pickJobs also sorts and picks the page (see there)
 export type Picks = {
   type?: string; level?: string; setting?: string; paid?: string; posted?: string; deadline?: string;
+  source?: string;       // 'employer': only jobs an employer posted on ScoutSearch (&source=)
   q: string; location: string; near: Where | null; within: number;
   hide: string[]; include: string[]; exclude: string[]; major?: string;
   sort?: string; page?: number;
@@ -575,6 +587,10 @@ export function pickJobs(open: OpenJobs, student: Student, f: Picks, useIndex = 
     if (f.level === 'both' && job.level !== 'both') return;
     if (f.setting && job.setting !== f.setting) return;
     if (f.paid && job.paid !== (f.paid === 'true')) return;
+    // "Verified employers only": source is 'employer' for a job posted on ScoutSearch, and the
+    // importer's name ('greenhouse', 'simplify'...) for everything else. It's checked here, before
+    // the suggestions are counted, so "See 3 remote jobs instead" only counts employers' jobs too
+    if (f.source && job.source !== f.source) return;
     if (postedSince && !(job.posted_at && Date.parse(job.posted_at) >= postedSince)) return;
     // new since your last visit: saved by ScoutSearch after that time (whenever the company posted it).
     // created_at is when the job's row was made, and a plain import or Refresh never changes it

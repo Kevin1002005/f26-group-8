@@ -18,8 +18,9 @@
 //   4. TypeTabs + Sort   tabs (All, Internship, Co-op, Research, Program), Sort, and Refresh
 //                        (high schoolers also get "By kind / One list", ViewSwitch)
 //   5. FilterBar         "For your major", who it's for, where, posted, deadline, paid,
-//                        experience, and "More filters" (must mention, leave out, city,
-//                        hidden companies). High schoolers get their own filters
+//                        experience, verified employers only, and "More filters" (must
+//                        mention, leave out, city, hidden companies). High schoolers get
+//                        their own filters
 //   6. ResultsSection    the table: one row per opportunity (OpportunityRow), and Previous / Next.
 //                        High schoolers see KindGroups instead on the All tab: cards
 //                        (OpportunityCard) grouped into Programs, Internships, and Research
@@ -259,9 +260,10 @@ async function fetchPage(path, page) {
 
 // The filters before you change any (see FilterBar). within is how many miles
 // around the city in "City or state" (25, like most job sites start at).
-// The last four are on/off: "Hide jobs that ask for experience" (college
-// students), and the high schoolers' "Free or paid only", "Near me or online",
-// and "My grade" (their "Deadline soon" is deadline: "soon")
+// The last five are on/off: "Hide jobs that ask for experience" (college
+// students), the high schoolers' "Free or paid only", "Near me or online",
+// and "My grade" (their "Deadline soon" is deadline: "soon"), and "Verified
+// employers only" (everyone, guests too)
 const noFilters = {
   level: "",
   setting: "",
@@ -276,6 +278,9 @@ const noFilters = {
   freeOrPaid: false,
   nearMe: false,
   myGrade: false,
+  // NEW 2026-12-06 (Anthony): only jobs an employer posted on ScoutSearch
+  // (the employer portal), not the ones brought in from job boards and lists
+  employerOnly: false,
 };
 
 // Everything the page is showing, written as a web address's "?a=1&b=2" part
@@ -302,15 +307,17 @@ function queryFor({ search, picked, sortBy, filters, forMajor, withRelated, hidd
   if (filters.freeOrPaid) query.set("cost", "free-or-paid");
   if (filters.nearMe) query.set("near_me", "1");
   if (filters.myGrade) query.set("grade", "mine");
+  if (filters.employerOnly) query.set("source", "employer");
   for (const company of hidden) query.append("hide", company);
   return query.toString();
 }
 
 // The same, for a guest (not logged in): the public list, GET /api/jobs in
 // backend/src/jobs.ts, which anyone can read. It only knows the search, the
-// tab, "Who it's for", "Where", and "Paid only" (the page hides the other
-// filters for guests), and always lists the newest first. Nothing about the
-// guest is sent: there's no login, and these are only the filters on screen
+// tab, "Who it's for", "Where", "Paid only", and "Verified employers only" (the
+// page hides the other filters for guests), and always lists the newest first.
+// Nothing about the guest is sent: there's no login, and these are only the
+// filters on screen
 function guestQueryFor({ search, picked, filters }) {
   const query = new URLSearchParams();
   if (search.trim()) query.set("q", search.trim());
@@ -318,6 +325,7 @@ function guestQueryFor({ search, picked, filters }) {
   if (filters.level) query.set("level", filters.level);
   if (filters.setting) query.set("setting", filters.setting);
   if (filters.paidOnly) query.set("paid", "true");
+  if (filters.employerOnly) query.set("source", "employer");
   return query.toString();
 }
 
@@ -2949,7 +2957,8 @@ function KindGroups(props) {
 // true when the backend couldn't use that major (see fetchPage).
 // props.hidden is the companies you've hidden, and props.unhide shows one again.
 // props.isGuest is true when nobody is logged in: then only the filters the
-// public list knows show (Who it's for, Where, Paid only), see guestQueryFor.
+// public list knows show (Who it's for, Where, Paid only, Verified employers
+// only), see guestQueryFor.
 // props.hiddenForExperience is how many jobs "Hide jobs that ask for experience"
 // left out (null while it's loading).
 // props.highSchooler is true for a high schooler (step 5): "For your major" is
@@ -2968,7 +2977,8 @@ function FilterBar(props) {
   // "Near me or online" or "My grade" can't work yet
   const nearMissing = props.highSchooler && filters.nearMe && props.nearMe === null;
   const gradeMissing = props.highSchooler && filters.myGrade && props.gradeIgnored;
-  // The high schoolers' four on/off filters: the words on each, whether it's on,
+  // The high schoolers' on/off filters (their four, plus "Verified employers
+  // only", which everyone gets): the words on each, whether it's on,
   // and what pressing it changes (see change in DiscoveryPage). "My grade" says
   // which grade, like "My grade (12th)", once we know it
   // id is the key React tells them apart by. Not the words: "My grade" becomes
@@ -2979,6 +2989,9 @@ function FilterBar(props) {
     { id: "nearMe", words: "Near me or online", on: filters.nearMe, flip: () => props.change("nearMe", !filters.nearMe) },
     { id: "myGrade", words: props.grade ? "My grade (" + props.grade + "th)" : "My grade", on: filters.myGrade, flip: () => props.change("myGrade", !filters.myGrade) },
     { id: "deadlineSoon", words: "Deadline soon", on: filters.deadline === "soon", flip: () => props.change("deadline", filters.deadline === "soon" ? "" : "soon") },
+    // NEW 2026-12-06 (Anthony): the same "Verified employers only" everyone
+    // else gets as a checkbox (below), drawn as a chip to match these
+    { id: "employerOnly", words: "Verified employers only", on: filters.employerOnly, flip: () => props.change("employerOnly", !filters.employerOnly) },
   ];
 
   return (
@@ -3042,7 +3055,7 @@ function FilterBar(props) {
           </select>
         </label>
         {props.highSchooler ? (
-          // High schoolers: their four on/off filters, drawn like "For your
+          // High schoolers: their on/off filters (highSchoolChips), drawn like "For your
           // major" (and after it). aria-pressed tells screen readers if each is
           // on, and the check mark shows it on screen (WCAG)
           highSchoolChips.map((chip) => (
@@ -3078,6 +3091,14 @@ function FilterBar(props) {
             <label className="discovery-check">
               <input type="checkbox" checked={filters.paidOnly} onChange={(e) => props.change("paidOnly", e.target.checked)} />
               Paid only
+            </label>
+            {/* NEW 2026-12-06 (Anthony): only jobs an employer posted on
+                ScoutSearch, the ones whose card says "Verified employer", and
+                none from the job boards and lists we bring in. Guests get it
+                too: the public list can do it (?source=employer) */}
+            <label className="discovery-check">
+              <input type="checkbox" checked={filters.employerOnly} onChange={(e) => props.change("employerOnly", e.target.checked)} />
+              Verified employers only
             </label>
             {/* Leaves out jobs whose post asks for a year or more of work
                 experience (an AI read each post), and says how many it left out.

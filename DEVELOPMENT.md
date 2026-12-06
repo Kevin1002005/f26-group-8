@@ -288,7 +288,7 @@ Every route is under `/api` and returns JSON. Errors look like `{ "error": "<mes
 
 | Method | Path | Access | Description |
 |---|---|---|---|
-| GET | `/api/jobs` | Public | Open jobs, newest first, 50 per page. Query: `type`, `level`, `setting`, `paid`, `q`, `page` |
+| GET | `/api/jobs` | Public | Open jobs, newest first, 50 per page. Query: `type`, `level`, `setting`, `paid`, `source` (`employer`: only jobs posted on ScoutSearch, used by "Verified employers only"), `q`, `page` |
 | GET | `/api/jobs/:id` | Public | One job, if it's open, paused, or closed (see below) |
 | GET | `/api/jobs/for-me` | Login | Opportunities: every filter and sort, with Best fit scores and reasons |
 | GET | `/api/jobs/picked` | Login | Picked for you: the 3 best-fitting jobs. Query: `round`, `hide` |

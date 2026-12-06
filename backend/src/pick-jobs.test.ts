@@ -233,3 +233,24 @@ test('high schoolers\' filters: free or paid only, near me or online, and my gra
   assert.deepEqual(names({ grade: 10 }), ['Boston Internship', 'Costly Program', 'Free Program', 'Online Research']);
   assert.equal(teen.grade, 10);
 });
+
+// NEW 2026-12-06 (Anthony): "Verified employers only" on Opportunities (&source=employer)
+test('verified employers only: keeps the jobs posted on ScoutSearch, and the suggestions count only those', () => {
+  const list = [
+    job('Posted Here Intern', 'Worcester, MA', [], { source: 'employer' }),
+    job('Remote Posted Here Intern', null, [], { source: 'employer' }),
+    job('Imported Intern', 'Worcester, MA', [], { source: 'greenhouse' }),
+    job('Imported Remote Intern', null, [], { source: 'simplify' }),
+  ];
+  const student = studentFrom({}, null);
+  const onlyEmployers = pick(list, student, picks({ source: 'employer' }));
+  assert.deepEqual(onlyEmployers.jobs.map((j) => j.title).sort(), ['Posted Here Intern', 'Remote Posted Here Intern']);
+  // without it, every job shows
+  assert.equal(pick(list, student, picks({})).total, 4);
+  // in Worcester, "See remote jobs instead" counts the employer's remote job, not the imported one
+  const near = findPlace('worcester', ['MA']);
+  const inWorcester = pick(list, student, picks({ source: 'employer', location: 'worcester', near }));
+  assert.deepEqual(inWorcester.suggestions, [{ kind: 'remote', count: 1 }]);
+  // the same without the word index
+  assert.deepEqual(pick(list, student, picks({ source: 'employer' }), false), onlyEmployers);
+});

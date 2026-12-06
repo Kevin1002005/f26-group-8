@@ -187,7 +187,15 @@ function Login() {
         const next = nextWord();
         const { error } = await supabase.auth.signInWithOAuth({
             provider: 'google',
-            options: { redirectTo: window.location.origin + '/login' + (next ? '?next=' + next : '') },
+            options: {
+                redirectTo: window.location.origin + '/login' + (next ? '?next=' + next : ''),
+                // Without this, Google quietly reuses whichever Google account
+                // the browser is already signed into, so you can't pick a
+                // different one (like your school account vs. a personal one).
+                // prompt: 'select_account' tells Google to always show its
+                // "Choose an account" screen first.
+                queryParams: { prompt: 'select_account' },
+            },
         });
         // An error here means Supabase isn't set up right (for example, the
         // keys in .env.local are missing). The real reason goes to the console (F12)

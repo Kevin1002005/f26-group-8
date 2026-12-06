@@ -89,7 +89,13 @@ function Signup() {
         // window.location.origin is the start of our address (http://localhost:5173)
         const { error } = await supabase.auth.signInWithOAuth({
             provider: 'google',
-            options: { redirectTo: window.location.origin + (isEmployer ? '/login?next=employer' : '/login') },
+            options: {
+                redirectTo: window.location.origin + (isEmployer ? '/login?next=employer' : '/login'),
+                // Always show Google's "Choose an account" screen, so you can
+                // sign up with a different Google account than the one the
+                // browser is already signed into (same as on the Log in page)
+                queryParams: { prompt: 'select_account' },
+            },
         });
         // An error here means Supabase isn't set up right (for example, the
         // keys in .env.local are missing, or Google isn't turned on in Supabase).

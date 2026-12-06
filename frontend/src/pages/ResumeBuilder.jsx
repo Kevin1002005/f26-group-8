@@ -39,9 +39,10 @@
 // CHANGED 2026-12-05 (Jayden): two new ways to rearrange a resume.
 //   - Drag an entry (a school, project, job, or skills line) by the dotted
 //     handle next to its name, and drop it on another entry in the SAME
-//     section to move it there. The arrows still do the same thing, for
-//     keyboards, screen readers, and phones (dragging can't be done with a
-//     keyboard, so there always has to be another way, WCAG 2.5.7).
+//     section to move it there.
+//     CHANGED 2026-12-05 (Jayden): entries used to have up and down arrows
+//     too. They were taken out, so dragging is now the only way to move an
+//     entry. (Sections still have their arrows, see SECTION ORDER below)
 //   - Each section (Education, Projects, Experience, Skills) has its own up
 //     and down arrows, to change the order the sections print in. The order is
 //     saved with the resume, as "order" (orderOf in resume-storage.js).
@@ -279,8 +280,7 @@ function Field(props) {
 // DRAG: the dotted handle at the left of an entry. Grab it with the mouse and
 // drop the entry on another one in the same section. Only the handle can be
 // grabbed, not the whole entry, so selecting words in a box still works.
-// aria-hidden and no Tab stop: keyboard and screen reader users move entries
-// with the arrow buttons instead, which do the same thing (WCAG 2.5.7).
+// aria-hidden and no Tab stop: it's only for the mouse (or a finger).
 // props.name says which entry, for the little tip that shows on hover
 function DragHandle(props) {
     return (
@@ -322,7 +322,8 @@ function SectionHead(props) {
     );
 }
 
-// One entry (one school, project, or job), with Move up, Move down, Remove.
+// One entry (one school, project, or job), with a Remove button.
+// (It's moved by dragging its handle; the up/down arrows were taken out)
 // props.section is one of the "sections" above; props.entry is the entry.
 // DRAG: props.drag holds what dragging needs (see dragProps in ResumeBuilder):
 // the entry's class while it's dragged or dropped on, and what to do when
@@ -348,16 +349,9 @@ function EntryEditor(props) {
                 <h3 className="resume-entry-title">
                     {number}{entry[section.nameKey].trim() ? ': ' + entry[section.nameKey] : ''}
                 </h3>
-                {/* Each button says which entry it's for, because every entry
-                    has the same three buttons (WCAG). disabled: the first one
-                    can't move up, the last one can't move down */}
+                {/* The label says which entry it's for, because every entry
+                    has the same button (WCAG) */}
                 <div className="resume-entry-tools">
-                    <button type="button" id={idStart + '-up'} className="resume-icon-button" aria-label={'Move ' + name + ' up'} disabled={props.index === 0} onClick={() => props.onMove(-1)}>
-                        <ArrowUpIcon />
-                    </button>
-                    <button type="button" id={idStart + '-down'} className="resume-icon-button" aria-label={'Move ' + name + ' down'} disabled={props.index === props.count - 1} onClick={() => props.onMove(1)}>
-                        <ArrowDownIcon />
-                    </button>
                     <button type="button" id={idStart + '-remove'} className="resume-icon-button" aria-label={'Remove ' + name} onClick={props.onRemove}>
                         <TrashIcon />
                     </button>
@@ -889,21 +883,6 @@ function ResumeBuilder() {
         focusNext.current = 'resume-' + sectionInfo.key + '-add';
     }
 
-    // Moves an entry up (-1) or down (+1) by swapping it with its neighbor.
-    // (DRAG: the Skills lines use it now too, with section "skills")
-    function moveEntry(section, index, direction) {
-        const list = [...resume[section]];
-        const other = index + direction;
-        [list[index], list[other]] = [list[other], list[index]];
-        update({ ...resume, [section]: list });
-        // The focus follows the entry to its new place, on the same arrow. If it
-        // reached the top (or bottom), that arrow turns off, so use the other one
-        let arrow = direction === -1 ? 'up' : 'down';
-        if (direction === -1 && other === 0) arrow = 'down';
-        if (direction === 1 && other === list.length - 1) arrow = 'up';
-        focusNext.current = section + '-' + list[other].id + '-' + arrow;
-    }
-
     // ----- DRAG: dragging an entry to a new place in its section -----
 
     // The handle was grabbed: remember which entry is moving.
@@ -988,7 +967,7 @@ function ResumeBuilder() {
     const sectionTitles = { education: 'Education', projects: 'Projects', experience: 'Experience', skills: 'Skills' };
 
     // Moves a section up (-1) or down (+1) by swapping it with its neighbor,
-    // like moveEntry. It's saved with the resume as "order"
+    // and it's saved with the resume as "order"
     function moveSection(key, direction) {
         const list = [...order];
         const index = list.indexOf(key);
@@ -996,7 +975,7 @@ function ResumeBuilder() {
         [list[index], list[other]] = [list[other], list[index]];
         update({ ...resume, order: list });
         setMessage(sectionTitles[key] + ' moved ' + (direction === -1 ? 'up' : 'down') + '.');
-        // The focus follows the section, like moveEntry: same arrow, or the
+        // The focus follows the section: same arrow, or the
         // other one if it reached the top or bottom (WCAG)
         let arrow = direction === -1 ? 'up' : 'down';
         if (direction === -1 && other === 0) arrow = 'down';
@@ -1095,9 +1074,7 @@ function ResumeBuilder() {
                         section={section}
                         entry={entry}
                         index={index}
-                        count={resume[section.key].length}
                         onChange={(key, value) => changeEntry(section.key, entry.id, key, value)}
-                        onMove={(direction) => moveEntry(section.key, index, direction)}
                         onRemove={() => removeEntry(section, entry)}
                         // DRAG: what dragging this entry needs (dragProps above)
                         drag={dragProps(section.key, entry, index)}
@@ -1425,16 +1402,8 @@ function ResumeBuilder() {
                                                 <div className="resume-entry-head">
                                                     <DragHandle name={rowName} onDragStart={rowDrag.onDragStart} onDragEnd={rowDrag.onDragEnd} />
                                                     <h3 className="resume-entry-title">Skills line {index + 1}</h3>
-                                                    {/* DRAG: up and down arrows here too, the keyboard's way
-                                                        to do what dragging does (WCAG 2.5.7). The ids are
-                                                        like the other entries', so the focus can follow */}
+                                                    {/* Skills lines are moved by dragging too (no arrows) */}
                                                     <div className="resume-entry-tools">
-                                                        <button type="button" id={'skills-' + row.id + '-up'} className="resume-icon-button" aria-label={'Move ' + rowName + ' up'} disabled={index === 0} onClick={() => moveEntry('skills', index, -1)}>
-                                                            <ArrowUpIcon />
-                                                        </button>
-                                                        <button type="button" id={'skills-' + row.id + '-down'} className="resume-icon-button" aria-label={'Move ' + rowName + ' down'} disabled={index === resume.skills.length - 1} onClick={() => moveEntry('skills', index, 1)}>
-                                                            <ArrowDownIcon />
-                                                        </button>
                                                         <button type="button" className="resume-icon-button" aria-label={'Remove ' + rowName} onClick={() => removeSkill(row)}>
                                                             <TrashIcon />
                                                         </button>

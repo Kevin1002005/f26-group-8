@@ -93,8 +93,11 @@ SSO login (planned 2026-10-19) - replaces username/password with Supabase Auth
         login redirect to Express and it would 404. Frontend proxies only "/api".
         authenticateToken sets  req.user = { id: string, email: string | null }   (id = auth.users.id)
         GET /api/auth/me  protected -> { id, email, username, display_name, avatar_url,
-                                         role, company_name, employer_verified },
+                                         role, company_name, employer_verified,
+                                         employer_status, employer_note, verified_at },
                           creates profile on first call; errors: { error } with 401/500
+                          (the last three were added 2026-12-05 for the employer portal; until then
+                          it ended at employer_verified. DEVELOPMENT.md explains each one)
         Frontend sends  Authorization: Bearer <supabase access_token>
 
     ORDER MATTERS: run S2 (RLS on) BEFORE S1c (handing out the publishable key).
@@ -175,8 +178,10 @@ SSO login (planned 2026-10-19) - replaces username/password with Supabase Auth
 Jobs: outside sources + employer postings (planned 2026-11-13) - frontend/plans.md B3 + B6
     Real jobs come from two places and land in one jobs table:
         1. official public job APIs (no scraping: LinkedIn, Indeed, Handshake, Glassdoor are out)
-        2. employers posting directly. They pick Employer at signup, and their jobs stay
-           'pending' (hidden) until an admin verifies them, so fake listings can't reach students.
+        2. employers posting directly. They pick Employer at signup.
+           (was, until 2026-12-05: "their jobs stay 'pending' (hidden) until an admin verifies
+           them". Now every listing needs an admin's OK on its own, even from a verified employer,
+           so fake listings still can't reach students: see "Employer portal" below)
     $0 budget, no new npm packages (Node's built-in fetch). API keys go in secrets.env,
     added by hand: USAJOBS_API_KEY, USAJOBS_EMAIL, ADZUNA_APP_ID, ADZUNA_APP_KEY.
 
@@ -193,41 +198,61 @@ Jobs: outside sources + employer postings (planned 2026-11-13) - frontend/plans.
         Every outside job shows its source and links out to the original posting.
 
     Shared contract additions (copy into frontend/plans.md once agreed):
+        (Updated 2026-12-05 for the employer portal. Lines marked "(was)" are history, kept so the
+        old plan can still be read. The current routes are in DEVELOPMENT.md, and the employer
+        listing routes still to come are in docs/employer-portal/23-listing-api-spec.md)
         Job also has  source: 'employer' | 'greenhouse' | 'lever' | 'usajobs' | 'adzuna' | 'jsearch'
-                      status: 'pending' | 'open' | 'closed'
+                      status: 'draft' | 'pending' | 'open' | 'paused' | 'closed' | 'rejected'
+                      (was 'pending' | 'open' | 'closed' until 2026-12-05. The three new ones are for
+                      employer listings only; imported jobs keep the old three. job-status.ts says
+                      who can reach each one)
         Job ids are uuid strings, not numbers
         Job drops is_posted (status already says whether a job is visible)
         GET  /api/jobs                  also takes q= (search) and page=; only returns open jobs
                                         50 per page, newest first; fewer than 50 back = last page
                                         level=college or level=high-school also returns 'both' jobs
                                         empty filters (?type=) count as no filter
-        GET  /api/jobs/:id              open AND closed jobs (check status), never pending; else 404
+        GET  /api/jobs/:id              open, paused and closed jobs (check status); paused and
+                                        closed ones come back with apply_url null. draft, pending
+                                        and rejected -> 404, like a job that doesn't exist
+                                        (was, until 2026-12-05: "open AND closed jobs, never pending")
                                         a past-deadline job still says status 'open' here (the list
                                         hides it): check deadline too before showing Apply
+        No public job answer (the lists, a job by link, /for-me, /picked) includes posted_by
+                                        (added 2026-12-05: PUBLIC_JOB_COLUMNS in jobs.ts)
         apply_url is always http:// or https:// (jobs.sql step 3), and at most 500 letters for
                                         employer jobs (the tracker's link limit)
-        GET  /api/jobs/mine             (employer)  -> { jobs: [Job] }, every status, newest first
-        POST /api/auth/employer-request (student)   body { company_name } -> { profile }
-                                        409 if the account isn't a student
-        Built 2026-11-30 (JB5), all need  Authorization: Bearer <token>:
-        POST   /api/jobs                (employer)  body { title, type, level, location?, setting?,
+        POST /api/auth/employer-request body { company_name, agree: true } -> { profile }
+                                        a student (not a high school one), or an employer an admin
+                                        rejected; 400 { error, field }, 409, 429 once a day (see JB4)
+                                        (was, until 2026-12-05: "(student) body { company_name },
+                                        409 if the account isn't a student")
+        REMOVED 2026-12-05 (replaced by the employer portal: /api/employer and /api/admin, see
+        docs/employer-portal/23-listing-api-spec.md). JB5's routes, kept here as history:
+        (was) GET  /api/jobs/mine       (employer)  -> { jobs: [Job] }, every status, newest first
+        (was) Built 2026-11-30 (JB5), all need  Authorization: Bearer <token>:
+        (was) POST   /api/jobs          (employer)  body { title, type, level, location?, setting?,
                                         paid?, pay_text?, deadline?, description?, requirements?,
                                         apply_url? } -> 201 { job }. Anything else in the body is
                                         ignored. 400 { error } says which field is wrong.
                                         409 at 100 open+pending jobs (closed ones don't count),
                                         or 500 jobs in total, or no company name on the profile
-        PATCH  /api/jobs/:id            (owner or admin, employer jobs only) the same fields, only
+        (was) PATCH  /api/jobs/:id      (owner or admin, employer jobs only) the same fields, only
                                         the ones sent change -> { job }. Can't change status
-        POST   /api/jobs/:id/close      (owner or admin) -> { job }. 409 if the job is still pending:
+        (was) POST   /api/jobs/:id/close (owner or admin) -> { job }. 409 if the job is still pending:
                                         closed jobs are readable by link, so closing a pending job
                                         would publish it without a review. Delete it instead
-        DELETE /api/jobs/:id            admin: any job -> 204
+        (was) DELETE /api/jobs/:id      admin: any job -> 204
                                         owner: only their own PENDING job (taking back a post nobody
                                         has seen) -> 204; 409 for a job that's open or closed
-        Someone else's job, or a job that doesn't exist: 404 (the same answer for both)
+        (was) Someone else's job, or a job that doesn't exist: 404 (the same answer for both)
+        (Today all five answer 404: "mine" isn't shaped like a job id, and the others no longer exist)
 
-    ORDER: run jobs.sql BEFORE roles.sql (verify_employer in roles.sql updates the jobs table,
-    so that table has to exist first).
+    ORDER: run the files in DEVELOPMENT.md's setup order: jobs.sql before roles.sql, and
+    employer-portal.sql last (step 7, after applications.sql).
+    (was, until 2026-12-05: "verify_employer in roles.sql updates the jobs table, so that table has
+    to exist first". It doesn't anymore: verify_employer only calls set_employer_status in
+    employer-portal.sql, and opens nothing)
 
     [x] Task JB1 - jobs table                          files: backend/sql/jobs.sql (new)  (Anthony)
         JB1a. columns from the contract's Job, plus source, external_id, status, last_seen_at
@@ -239,6 +264,10 @@ Jobs: outside sources + employer postings (planned 2026-11-13) - frontend/plans.
              company_name, employer_verified (default false)
         R1b. verify_employer(user id): sets employer_verified and opens that employer's pending jobs.
              An admin runs it in the SQL Editor for now.
+             (the "opens their pending jobs" part was, until 2026-12-05. Now verify_employer only
+             verifies: it calls set_employer_status in employer-portal.sql, which also writes the
+             admin log, and opens NOTHING. Each listing is approved on its own (review_job, D1).
+             set_employer_status can also reject or suspend: see DEVELOPMENT.md, "Admin")
         R1c. revoke execute on verify_employer from public, anon, authenticated
              (otherwise anyone with the publishable key could call it at /rest/v1/rpc)
 
@@ -278,6 +307,9 @@ Jobs: outside sources + employer postings (planned 2026-11-13) - frontend/plans.
              no profile row -> 403. [ ] still to test with a real profile (profiles is empty until S4)
              (2026-11-30, Anthony: S4 is done, so GET /api/auth/me makes profiles now. The JB5 routes
              use requireRole, and routes.test.ts tests it with real profile rows against the fake Supabase)
+             (2026-12-05: the JB5 routes were removed, so that use is history. Now employer.ts uses
+             requireRole('employer') for all of /api/employer, and requireRole also sets
+             req.employerStatus; tested with real profile rows in employer.test.ts)
 
     [x] Task JB4 - employer request                    files: backend/src/auth.ts  (Anthony)
         needs: J1, S4, R1
@@ -286,6 +318,14 @@ Jobs: outside sources + employer postings (planned 2026-11-13) - frontend/plans.
         Done 2026-11-30. The role check is inside the update, so two requests at once can't slip
         past it. Makes the profile first if /me never ran. Company names: at most 100 letters,
         invisible characters removed. Tested in routes.test.ts.
+        Rules changed 2026-12-05 (employer portal, P1; decisions D10 and D11 in
+        docs/employer-portal/20-decisions-v2.md): the body is { company_name, agree: true }, and
+        agree must be exactly true (the "I'm 18 or older..." checkbox; when it was ticked is kept in
+        employer_profiles.attested_at). A student whose profile says high school can't convert (409).
+        An employer an admin rejected may ask again (back to 'awaiting'); waiting, verified and
+        suspended employers can't. At most once a day (429). The account now goes to
+        employer_status 'awaiting' (the database keeps employer_verified in step). Tested in
+        routes.test.ts and employer.test.ts. DEVELOPMENT.md has the current contract.
 
     [x] Task JB5 - employer and admin routes           files: backend/src/jobs.ts  (Anthony)
         needs: JB3, J2, JB4
@@ -302,7 +342,15 @@ Jobs: outside sources + employer postings (planned 2026-11-13) - frontend/plans.
         of 100 open+pending / 500 total jobs per employer, and Opportunities forgets its 5-minute
         copy of the jobs after every change to an open job (never more than one full reload at a
         time, however many changes). Tested in routes.test.ts and job-cache.test.ts (fake Supabase).
-        Still to try once on the real site: make yourself an employer, post, verify_employer, close.
+        (was) Still to try once on the real site: make yourself an employer, post, verify_employer, close.
+              (dropped 2026-12-05: these routes no longer exist, see below)
+        REMOVED 2026-12-05 (employer portal, P1; decision D27): the write routes (POST /, PATCH /:id,
+        POST /:id/close, DELETE /:id) and GET /mine are gone from jobs.ts, so the contract lines for
+        them above are history. Employers will post through /api/employer (employer.ts; the listing
+        routes come in P5 and P8) and admins through /api/admin, one route per action, checked in one
+        place. No page called the old routes. readJobFields and its tests moved to listing-rules.ts;
+        the old routes.test.ts cases were deleted (rewritten in P5/P8). verify_employer no longer
+        opens anything (roles.sql): each listing is approved on its own.
 
     Not ours - pass to the frontend team:
         [ ] F10: ids are uuid strings (Discovery.jsx uses Number(?job=), ApplicationTracker only
@@ -310,10 +358,68 @@ Jobs: outside sources + employer postings (planned 2026-11-13) - frontend/plans.
             Outside jobs have no match/tags and may have null deadline, setting, paid, pay_text.
         [ ] F10: a source label on every outside job; the Adzuna label on Adzuna jobs; Apply opens
             apply_url in a new tab; never render description as HTML
-        [ ] Signup: Student / Employer choice (save it before the Google redirect); employers then
+        [~] Signup: Student / Employer choice (save it before the Google redirect); employers then
             enter a company name -> POST /api/auth/employer-request
-            (the backend side is ready: JB4 and JB5 are done, contract above)
+            (was, until 2026-12-05: "the backend side is ready: JB4 and JB5 are done, contract
+            above". Now JB4 has new rules (see JB4) and JB5 was removed)
+            Built in the employer portal's P2 (2026-12-05), being tested in the browser: the choice is
+            on /signup, carried through the confirm-email link and Google (signup_as, ?next=employer),
+            and employers finish at /employer/setup (body { company_name, agree: true }, see JB4)
         [ ] PRODUCT.md: the "every job is made up and labeled an example" rule changes
+
+Employer portal (started 2026-12-05) - employers post their own listings, an admin checks each one
+    Started by Kevin (2026-12-05). Anthony has it now (sign up, log in, database: his area).
+    The decisions are binding: docs/employer-portal/20-decisions-v2.md (D1-D27, and K1-K3 for Kevin)
+    Build plan, with who builds what and the checks each package has to pass:
+        docs/employer-portal/22-tpm-build-plan.md
+    The routes that exist so far are documented in DEVELOPMENT.md (API reference).
+    The short version:
+        - every employer listing needs an admin's OK: the company verified AND that listing approved.
+          Verifying a company opens nothing (set_employer_status in employer-portal.sql)
+        - students only ever see open jobs in the lists; paused and closed ones still answer by link,
+          without an apply link; draft, pending and rejected are "not found" (job-status.ts)
+        - public job answers never include posted_by (PUBLIC_JOB_COLUMNS in jobs.ts)
+        - every release: SQL first (employer-portal.sql in the SQL Editor), then Render, then Vercel
+
+    Packages (M3-M7 are milestones; A = backend, B = frontend, C = admin page + Discovery):
+        [x] P0  M3  Safety allowlists: only open/paused/closed reachable by link, no apply link
+                    unless open, no posted_by in public answers, tracker keeps the link only for
+                    open jobs (A). Its last tests were added 2026-12-05 in routes.test.ts
+        [x] P1  M3  Migration + onboarding API: employer-portal.sql, roles.sql, /me's new fields,
+                    employer-request rules, GET/PUT /api/employer/company, JB5 routes removed,
+                    listing-rules.ts (A)
+                    Checked on local Postgres. Hosted migration is still K3.
+        [x] P2  M3  Onboarding UI + role shell: the Signup role choice, /employer/setup, /employer,
+                    the Company profile, the status banner (B).
+        [x] P3  M3  Legal pages, About, guest browsing for employers and admins (C)
+        [x] P4  M3  Admin companies: /api/admin (verify, reject, suspend), the admin page's
+                    Companies tab (C).
+        [x] P5  M4  Listing actions API (pause, resume, close, reopen, delete) + text rules (A)
+        [x] P6  M4  Employer dashboard pages (B)
+        [x] P7  M4  Admin listings (approve the version read, reject, edit, delete) (C)
+        [x] P8  M5  Create, edit, submit listings, caps; the importer ignores employer jobs (A)
+        [x] P9  M5  Post form + preview (B)
+        [x] P10 M5  Employer listings on Opportunities (C)
+        [x] P11 M6  Reports API (A)
+        [x] P12 M6  Admin Reports tab, with the Report button (B)
+        [x] P13 M7  Apply-press counter API ("fewer than 5" under 5) (A)
+        [x] P14 M7  Apply-press counts on the employer pages (B)
+        [x] P15 M7  Legal text + the Apply hook, in the same deploy as the counter (C)
+        M8 release checks include the local regression, accessibility, and the hosted setup below.
+
+    Kevin only (DEVELOPMENT.md, "Security checklist", has the steps):
+        [ ] K3: run backend/sql/employer-portal.sql in the Supabase SQL Editor BEFORE P1's server
+            code is deployed (and again whenever it changes). Then check that calling an rpc
+            (set_employer_status) with the PUBLISHABLE key answers "permission denied"
+        [ ] K2: a separate admin account (not his student/testing account), with Google 2-step
+            verification or a long unique password. Set role = 'admin' on it by hand in the SQL
+            Editor, on that account only
+        [ ] 2FA on the Supabase dashboard
+        [ ] "Confirm email" stays on; add /login?next=employer to Supabase's Redirect URLs
+        [ ] K1: pick a team contact email (teamEmail in frontend/src/data/legal.js, empty until then)
+            before employers are invited (end of M5)
+        [ ] from the build plan: commit the About.jsx change; Roemer's OK for the Discovery changes
+            (a named export from Discovery.jsx, not a move)
 
 Outside listings - PROPOSED (Kevin, 2026-11-14). Not agreed yet: Anthony and Jayden, keep,
 change, or drop any of this. Nothing above this line was changed.

@@ -115,6 +115,7 @@ async function jobsFromOtherSources(name: string): Promise<Set<string> | null> {
       .from('jobs')
       .select('organization, title, apply_url')
       .neq('source', name)
+      .neq('source', 'employer')
       .eq('status', 'open')
       .order('id')   // a set order, so no job is missed or read twice between pages
       .range(from, from + 999);

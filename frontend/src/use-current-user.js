@@ -28,6 +28,7 @@ import { useEffect, useState } from 'react';
 import { supabase } from './supabase.js';
 // Your profile, for the name you gave it (data/profile.js)
 import { useMyProfile } from './data/profile.js';
+import { useMyAccount } from './data/my-account.js';
 
 // Turns a name into 1 or 2 capital letters for the circle:
 //   'Kevin Liu' -> 'KL', 'Maya' -> 'M', 'kevin@example.com' -> 'K', '' -> ''
@@ -45,7 +46,8 @@ export function useCurrentUser() {
     // The Supabase user, or null while we don't know (or nobody is logged in)
     const [user, setUser] = useState(null);
     // Your profile (its name wins over the login's, see the top of this file)
-    const profile = useMyProfile();
+    const account = useMyAccount();
+    const profile = useMyProfile(account.role === 'student');
 
     useEffect(() => {
         // No Supabase set up (no .env.local): nothing to read

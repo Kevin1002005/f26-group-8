@@ -586,11 +586,32 @@ function syncTracker() {
   return running;
 }
 
+// Only students have a tracker. Employers and admins don't (the employer
+// portal, decision D21 in docs/employer-portal/20-decisions-v2.md), so the two
+// listeners below, which run on every page, shouldn't ask the server for one.
+// This checks this browser's copy of the account's role (data/my-account.js
+// keeps it under "scoutsearch-account:<id>"). No copy yet (a new browser):
+// sync as before, since most accounts are students. It reads localStorage
+// directly instead of importing my-account.js, so the two files stay separate
+function knownNotStudent(account) {
+  try {
+    const row = JSON.parse(localStorage.getItem(accountKey("scoutsearch-account", account)));
+    return typeof row?.role === "string" && row.role !== "student";
+  } catch {
+    // storage is off, or the copy is broken: treat it like "no copy"
+    return false;
+  }
+}
+
 // Back online: send what's waiting right away. Coming back to this tab: read the
 // account again, so changes from your other devices show up here
-window.addEventListener("online", () => syncTracker());
+window.addEventListener("online", () => {
+  const account = loggedInId();
+  if (account && !knownNotStudent(account)) syncTracker();
+});
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible" && loggedInId()) syncTracker();
+  const account = loggedInId();
+  if (document.visibilityState === "visible" && account && !knownNotStudent(account)) syncTracker();
 });
 
 

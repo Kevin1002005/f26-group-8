@@ -5,17 +5,14 @@
 //   GET /api/jobs/for-me every filter, sorting (newest, best fit, deadline, company),
 //                        and how well each job fits you (fit.ts)
 //   POST /api/jobs/refresh  check the job sites for new listings (at most every 30 minutes)
-// and the employer and admin routes (plans.md Task JB5, at the bottom of this file):
-//   GET    /api/jobs/mine        (employer)        your own jobs, every status -> { jobs }
-//   POST   /api/jobs             (employer)        post a job -> 201 { job }
-//   PATCH  /api/jobs/:id         (owner or admin)  change a job -> { job }
-//   POST   /api/jobs/:id/close   (owner or admin)  close a job -> { job }
-//   DELETE /api/jobs/:id         (admin, or the owner while it's pending)  delete a job -> 204
+// (Employers' and admins' routes aren't here anymore: they're in employer.ts, /api/employer, and
+// later admin.ts. See the note above GET /:id at the bottom of this file)
 import express from 'express';
 import { supabase } from './db.js';
 import { authenticateToken, requireRole } from './middleware.js';
-// the title rule employer posts are checked against (the same list as jobs.sql step 5)
-import { NOT_FOR_OUR_STUDENTS } from './job-sources/shared.js';
+// the values a job's type, level and setting can have, and today's date in Boston (listing-rules.ts
+// keeps them, so the filters here and the employer's listing form check the same lists)
+import { TYPES, LEVELS, SETTINGS, today } from './listing-rules.js';
 // what a post says about grades and cost, for high schoolers' filters (high-school.ts)
 import { factsOf } from './high-school.js';
 // "Picked for you" (picks.ts)
@@ -26,21 +23,47 @@ import { asksForExperience, checklistFor, fitFor, fitsMajor, mentions, studentFr
 import { refreshSources, runImport } from './import-runner.js';
 import { closestMiles, findPlace, nameKey, placesIn, statesIn, STATES, type Place, type Where } from './places.js';
 import { buildIndex, jobsMentioning, slowChecksFor, type WordIndex } from './word-index.js';
+// the statuses a saved link may still reach (open, paused, closed): job-status.ts
+import { LINKABLE_STATUSES } from './job-status.js';
 
 const router = express.Router();
 
-// the columns we send to the frontend: the contract's Job, plus source and status.
-// external_id and last_seen_at are only for the importer, so they stay out.
-export const JOB_COLUMNS =
+// the columns everyone gets (the lists, a job by link, and web search's new finds): the
+// contract's Job, plus source and status. external_id and last_seen_at are only for the importer,
+// so they stay out. posted_by (which employer account posted it) stays out too: it's an employer's
+// account id, which students and guests have no use for, and it shouldn't be handed to anyone who
+// asks (the security review, 2026-12-05). The employer's own routes pick their own columns
+// (employer.ts).
+// Written out in full on purpose, not made by cutting posted_by out of a longer list: then a
+// change to that other list can't quietly put posted_by back in here (the security review of P0)
+export const PUBLIC_JOB_COLUMNS =
   'id, title, organization, type, level, location, setting, paid, pay_text, deadline, ' +
-  'description, requirements, apply_url, posted_by, created_at, posted_at, source, status';
+  'description, requirements, apply_url, created_at, posted_at, source, status';
+
+// Only the new student-visible listing fields. Review metadata and account IDs
+// stay private, and a server deployed before the SQL file still lists old jobs.
+const PUBLIC_EMPLOYER_DETAILS = [
+  'department', 'responsibilities', 'skills', 'employment_type', 'start_date',
+  'end_date', 'pay_min', 'pay_max', 'pay_period', 'benefits', 'coop_term',
+  'duration_weeks', 'eligible_majors', 'eligible_years', 'min_age',
+  'min_experience_years', 'schedule', 'apply_instructions', 'required_documents',
+];
+
+async function publicJobsWith<T extends { error: { code: string; message: string } | null }>(
+  load: (columns: string) => PromiseLike<T>,
+): Promise<T> {
+  const expanded = await load(PUBLIC_JOB_COLUMNS + ', ' + PUBLIC_EMPLOYER_DETAILS.join(', '));
+  const error = expanded.error;
+  if (error?.code === '42703' && PUBLIC_EMPLOYER_DETAILS.some((field) => error.message.includes(field))) {
+    return load(PUBLIC_JOB_COLUMNS);
+  }
+  return expanded;
+}
 
 const PAGE_SIZE = 50;
 
-// the values each filter allows: the same lists as the checks in backend/sql/jobs.sql
-const TYPES = ['internship', 'co-op', 'research', 'program'];
-const LEVELS = ['high-school', 'college', 'both'];
-const SETTINGS = ['remote', 'hybrid', 'on-site'];
+// the values each filter allows: TYPES, LEVELS and SETTINGS come from listing-rules.ts (the same
+// lists as the checks in backend/sql/jobs.sql)
 const PAID = ['true', 'false'];
 
 // what a uuid looks like: 8-4-4-4-12 hex digits
@@ -58,13 +81,8 @@ function readFilter(value: unknown, allowed: string[]): string | undefined | nul
   return value;
 }
 
-// today as YYYY-MM-DD, in Boston time (where our students are).
-// 'en-CA' just happens to write dates as YYYY-MM-DD. without timeZone it would use whatever
-// clock the server runs on, and servers often run on UTC, which turns into "tomorrow"
-// at 7pm Boston time and would hide jobs due today too early.
-function today(): string {
-  return new Date().toLocaleDateString('en-CA', { timeZone: 'America/New_York' });
-}
+// (today(), today's date in Boston time, moved to listing-rules.ts with readJobFields, which
+// uses it too)
 
 
 // JB3b: GET /api/jobs?type=&level=&setting=&paid=&q=&page=
@@ -104,43 +122,45 @@ router.get('/', async (req, res) => {
   const cleaned = qText.normalize('NFC').replace(/[^\p{L}\p{M}\p{N}\s-]/gu, '').replace(/\s+/g, ' ').trim();
   const q = Array.from(cleaned).slice(0, 100).join('');
 
-  let query = supabase
-    .from('jobs')
-    .select(JOB_COLUMNS)
-    // pending jobs wait for an admin, closed ones are gone: only open jobs are listed
-    .eq('status', 'open')
-    // hide past deadlines: keep jobs with no deadline, or one that's today or later
-    .or(`deadline.is.null,deadline.gte.${today()}`);
+  const { data: jobs, error } = await publicJobsWith((columns) => {
+    let query = supabase
+      .from('jobs')
+      .select(columns)
+      // pending jobs wait for an admin, closed ones are gone: only open jobs are listed
+      .eq('status', 'open')
+      // hide past deadlines: keep jobs with no deadline, or one that's today or later
+      .or(`deadline.is.null,deadline.gte.${today()}`);
 
-  if (type) query = query.eq('type', type);
-  if (setting) query = query.eq('setting', setting);
-  // paid=false means "says it's unpaid". jobs that don't say (null) match neither
-  if (paid) query = query.eq('paid', paid === 'true');
+    if (type) query = query.eq('type', type);
+    if (setting) query = query.eq('setting', setting);
+    // paid=false means "says it's unpaid". jobs that don't say (null) match neither
+    if (paid) query = query.eq('paid', paid === 'true');
 
-  if (level) {
-    // a job marked 'both' fits high schoolers AND college students, so it shows up for either
-    query = level === 'both'
-      ? query.eq('level', 'both')
-      : query.in('level', [level, 'both']);
-  }
+    if (level) {
+      // a job marked 'both' fits high schoolers AND college students, so it shows up for either
+      query = level === 'both'
+        ? query.eq('level', 'both')
+        : query.in('level', [level, 'both']);
+    }
 
-  if (q) {
-    // the search word anywhere in the title or the company name, ignoring upper/lower case
-    query = query.or(`title.ilike.%${q}%,organization.ilike.%${q}%`);
-  }
+    if (q) {
+      // the search word anywhere in the title or the company name, ignoring upper/lower case
+      query = query.or(`title.ilike.%${q}%,organization.ilike.%${q}%`);
+    }
 
-  const from = (page - 1) * PAGE_SIZE;
-  const { data: jobs, error } = await query
-    // newest first, by when the company posted it (posted_at, jobs.sql step 6). Jobs whose
-    // site didn't say go after the ones that did, newest found first. every job saved by the
-    // same import has the exact same created_at, so id breaks the last tie. without it, the
-    // order among them could change between requests, and the same job could show up on
-    // page 1 AND page 2.
-    .order('posted_at', { ascending: false, nullsFirst: false })
-    .order('created_at', { ascending: false })
-    .order('id')
-    // range counts from 0 and includes both ends: page 1 = rows 0 to 49
-    .range(from, from + PAGE_SIZE - 1);
+    const from = (page - 1) * PAGE_SIZE;
+    return query
+      // newest first, by when the company posted it (posted_at, jobs.sql step 6). Jobs whose
+      // site didn't say go after the ones that did, newest found first. every job saved by the
+      // same import has the exact same created_at, so id breaks the last tie. without it, the
+      // order among them could change between requests, and the same job could show up on
+      // page 1 AND page 2.
+      .order('posted_at', { ascending: false, nullsFirst: false })
+      .order('created_at', { ascending: false })
+      .order('id')
+      // range counts from 0 and includes both ends: page 1 = rows 0 to 49
+      .range(from, from + PAGE_SIZE - 1);
+  });
 
   if (error) {
     console.error('job list failed:', error);
@@ -269,15 +289,15 @@ async function loadOpenJobs(): Promise<OpenJobs | null> {
   const generation = cacheGeneration;
   const jobs: OpenJob[] = [];
   for (let from = 0; from < 20000; from += 1000) {
-    const { data, error } = await supabase
+    const { data, error } = await publicJobsWith((columns) => supabase
       .from('jobs')
-      .select(JOB_COLUMNS + AI_COLUMN_SETS[aiColumnSet])
+      .select(columns + AI_COLUMN_SETS[aiColumnSet])
       .eq('status', 'open')
       .or(`deadline.is.null,deadline.gte.${today()}`)
       .order('posted_at', { ascending: false, nullsFirst: false })
       .order('created_at', { ascending: false })
       .order('id')
-      .range(from, from + 999);
+      .range(from, from + 999));
     // 42703 = "that column doesn't exist". If it's one of the AI columns, ask again from the
     // start with fewer of them (any other missing column is a real problem, reported below)
     if (error && error.code === '42703' && /ai_/.test(error.message) && aiColumnSet < AI_COLUMN_SETS.length - 1) {
@@ -343,7 +363,7 @@ function cleanBox(value: string, allowed: RegExp, most: number): string {
   return Array.from(value.normalize('NFC').replace(allowed, '').replace(/\s+/g, ' ').trim().toLowerCase()).slice(0, most).join('');
 }
 
-router.get('/for-me', authenticateToken, async (req, res) => {
+router.get('/for-me', authenticateToken, requireRole('student'), async (req, res) => {
   const type = readFilter(req.query.type, TYPES);
   const level = readFilter(req.query.level, LEVELS);
   const setting = readFilter(req.query.setting, SETTINGS);
@@ -451,7 +471,7 @@ router.get('/for-me', authenticateToken, async (req, res) => {
 // -> { jobs: [3 jobs, each with fit and checklist like /for-me's], round, rounds (how many sets of
 //      3 there are), level ('high-school' or 'college'), ignored: why there are none ('level':
 //      high school or college isn't picked yet; 'profile': no major and fewer than 2 skills) or null }
-router.get('/picked', authenticateToken, async (req, res) => {
+router.get('/picked', authenticateToken, requireRole('student'), async (req, res) => {
   const roundText = req.query.round ?? '0';
   if (typeof roundText !== 'string' || !/^\d{1,3}$/.test(roundText)) return res.status(400).json({ error: 'Unknown round' });
   const hide = readCompanies(req.query.hide);
@@ -771,479 +791,27 @@ router.post('/refresh', authenticateToken, async (req, res) => {
 });
 
 
-// ---------- JB5: employers post and manage their own jobs, admins manage any ----------
-// Every route here needs a login (authenticateToken) AND the right role (requireRole in
-// middleware.ts reads it from the profiles table). Hiding buttons on the website is never the
-// protection: these checks are.
-//
-// The rules (backend/plans.md, "Jobs: outside sources + employer postings"):
-//   - an employer's job starts 'open' if an admin has verified them, otherwise 'pending'
-//     (hidden from students until verify_employer in roles.sql opens it)
-//   - the server decides source, posted_by, organization and status. The request body never
-//     can: we copy only the fields below out of it, never req.body itself
-//   - employers may only change their OWN jobs. Our Supabase key skips RLS (see db.ts), so the
-//     "is it yours?" check has to be in the query itself (.eq('posted_by', ...))
-
-// the longest text each field may have (letters). Longer than anyone types on purpose,
-// short enough that nobody can fill the database with one huge listing
-const MOST_LETTERS: Record<string, number> = { title: 150, location: 200, pay_text: 100, description: 5000 };
-const MOST_REQUIREMENTS = 20;
-const REQUIREMENT_LETTERS = 300;
-// 500: the same limit as a tracker card's link (applications.sql). Students save a job's
-// apply_url onto their tracker, so a longer one could never be saved there
-const MOST_URL_LETTERS = 500;
-// how many jobs one employer can have showing or waiting (open + pending). Closed ones don't
-// count, so closing an old job frees a place. It's a soft limit: two posts sent at the exact
-// same moment could both get in, which is fine (it only stops one account posting thousands)
-const MOST_ACTIVE_JOBS_PER_EMPLOYER = 100;
-// and in total, closed ones too, so nobody can fill the database by posting and closing over and over
-const MOST_JOBS_PER_EMPLOYER = 500;
-
-// counts letters, not code units (an emoji is one letter here, but two in .length)
-const letters = (text: string) => Array.from(text).length;
-
-// invisible characters ("default ignorable" in Unicode: zero-width spaces, the ones that flip text
-// right-to-left, variation selectors, fillers...). They can make "P​hD" slip past the title rule,
-// or make a company name look like another one, so they're removed. Except two: the zero-width
-// joiner and non-joiner (‌, ‍) hold emoji like 👩‍💻 together and are part of normal
-// spelling in some languages (Persian), so they stay. The title rule checks a copy without them
-// too (ALL_INVISIBLE), so they can't sneak a grad-school title past it either
-const INVISIBLE = /(?![‌‍])\p{Default_Ignorable_Code_Point}/gu;
-const ALL_INVISIBLE = /\p{Default_Ignorable_Code_Point}/gu;
-
-// text that's nothing but the two joiners INVISIBLE keeps (and spaces) looks empty on screen,
-// so it counts as empty: otherwise a title of only "‍" would get past "a title is required"
-const onlyInvisible = (text: string) => text.replace(ALL_INVISIBLE, '').trim() === '';
-
-// one line of text: accents joined onto their letters, invisible characters removed, control
-// characters (like a tab or a newline) turned into spaces, runs of spaces made into one, and
-// the ends trimmed. Nothing visible left -> ''
-const oneLine = (text: string) => {
-  const line = text.normalize('NFC').replace(INVISIBLE, '').replace(/\p{Cc}/gu, ' ').replace(/\s+/g, ' ').trim();
-  return onlyInvisible(line) ? '' : line;
-};
-
-// several lines of text (the description): the same, but the line breaks stay.
-// \r\n (Windows line breaks) become \n, and other control characters (like the "null"
-// character \u0000, which Postgres refuses to store) are removed. Nothing visible left -> ''
-const manyLines = (text: string) => {
-  const lines = text.normalize('NFC').replace(INVISIBLE, '').replace(/\r\n?/g, '\n').replace(/[^\P{Cc}\n\t]/gu, '').trim();
-  return onlyInvisible(lines) ? '' : lines;
-};
-
-// text from a request can hold half of an emoji (a "lone surrogate", e.g. "\ud800"), which
-// Postgres can't store either. isWellFormed() is false for those
-const brokenText = (text: string) => !text.isWellFormed();
-
-// is this a real day written as YYYY-MM-DD? ("2027-02-30" isn't: Date would roll it into March.
-// Year 0000 isn't either: JavaScript allows it, but Postgres has no year 0 and would refuse it)
-function isRealDate(value: string): boolean {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || value.startsWith('0000')) return false;
-  const date = new Date(value + 'T00:00:00Z');
-  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
-}
-
-// the fields an employer may fill in. Everything else is the server's to decide
-const JOB_FIELDS = ['title', 'type', 'level', 'location', 'pay_text', 'description', 'setting', 'paid', 'deadline', 'requirements', 'apply_url'];
-
-// Reads the job fields out of a request body and checks each one.
-// partial = false (POST): title, type and level are required.
-// partial = true (PATCH): only the fields that are in the body are checked and changed.
-// For the optional fields, null (or "") empties them.
-// Gives back { fields } (only the allowed fields, cleaned up) or { problem } (a message for a 400).
-// Anything else in the body (status, source, posted_by, organization, id...) is ignored.
-function readJobFields(body: unknown, partial: boolean): { fields: Record<string, unknown> } | { problem: string } {
-  if (typeof body !== 'object' || body === null || Array.isArray(body)) {
-    return { problem: 'Send the job as { title, type, level, ... }' };
-  }
-  const input = body as Record<string, unknown>;
-  const fields: Record<string, unknown> = {};
-  // Object.hasOwn: only the body's own fields, never something inherited like "constructor"
-  const has = (key: string) => Object.hasOwn(input, key) && input[key] !== undefined;
-
-  // first, text the database couldn't store (see brokenText), in any field we'd save
-  for (const key of JOB_FIELDS) {
-    const value = input[key];
-    const texts = Array.isArray(value) ? value : [value];
-    if (texts.some((text) => typeof text === 'string' && brokenText(text))) {
-      return { problem: `${key} has a character we can't save. Try typing it again` };
-    }
-  }
-
-  // title: required when posting
-  if (has('title') || !partial) {
-    const title = typeof input.title === 'string' ? oneLine(input.title) : '';
-    if (title === '') return { problem: 'A title is required' };
-    if (letters(title) > MOST_LETTERS.title!) return { problem: `The title can be at most ${MOST_LETTERS.title} letters` };
-    // the same rule as jobs.sql step 5 (the database refuses these titles too, but this way the
-    // employer gets a clear message instead of a "server error")
-    if (NOT_FOR_OUR_STUDENTS.test(title.replace(ALL_INVISIBLE, ''))) {
-      return { problem: 'ScoutSearch only lists jobs for high school and undergraduate students' };
-    }
-    fields.title = title;
-  }
-
-  // type and level: required when posting, one of the allowed values
-  for (const [key, allowed] of [['type', TYPES], ['level', LEVELS]] as const) {
-    if (has(key) || !partial) {
-      const value = input[key];
-      if (typeof value !== 'string' || !allowed.includes(value)) {
-        return { problem: `${key} has to be one of: ${allowed.join(', ')}` };
-      }
-      fields[key] = value;
-    }
-  }
-
-  // location and pay_text: optional, one line of text
-  for (const key of ['location', 'pay_text']) {
-    if (!has(key)) continue;
-    const value = input[key];
-    if (value === null) { fields[key] = null; continue; }
-    if (typeof value !== 'string') return { problem: `${key} has to be text` };
-    const text = oneLine(value);
-    if (letters(text) > MOST_LETTERS[key]!) return { problem: `${key} can be at most ${MOST_LETTERS[key]} letters` };
-    fields[key] = text === '' ? null : text;
-  }
-
-  // description: optional, can have several lines (so it isn't squashed into one line).
-  // the frontend shows it as plain text, never as HTML (plans.md), so tags in it can't run
-  if (has('description')) {
-    const value = input.description;
-    if (value === null) {
-      fields.description = null;
-    } else {
-      if (typeof value !== 'string') return { problem: 'description has to be text' };
-      const text = manyLines(value);
-      if (letters(text) > MOST_LETTERS.description!) return { problem: `description can be at most ${MOST_LETTERS.description} letters` };
-      fields.description = text === '' ? null : text;
-    }
-  }
-
-  // setting: optional, remote / hybrid / on-site. "" (a form's empty choice) empties it too
-  if (has('setting')) {
-    const value = input.setting === '' ? null : input.setting;
-    if (value !== null && (typeof value !== 'string' || !SETTINGS.includes(value))) {
-      return { problem: `setting has to be one of: ${SETTINGS.join(', ')}` };
-    }
-    fields.setting = value;
-  }
-
-  // paid: optional, true or false. "" empties it, like setting
-  if (has('paid')) {
-    const value = input.paid === '' ? null : input.paid;
-    if (value !== null && typeof value !== 'boolean') return { problem: 'paid has to be true or false' };
-    fields.paid = value;
-  }
-
-  // deadline: optional, a real date. When posting, not one that's already passed.
-  // (not checked when changing a job: an edit form sends every field back, and a job whose
-  // deadline passed should still be editable. A past deadline just hides it from the lists)
-  // (YYYY-MM-DD strings sort like dates, so < works)
-  if (has('deadline')) {
-    const value = input.deadline;
-    if (value === null || value === '') {
-      fields.deadline = null;
-    } else {
-      if (typeof value !== 'string' || !isRealDate(value)) return { problem: 'deadline has to be a date like 2027-03-01' };
-      if (!partial && value < today()) return { problem: 'The deadline has already passed' };
-      fields.deadline = value;
-    }
-  }
-
-  // requirements: optional list of short texts. blanks are dropped
-  if (has('requirements')) {
-    const value = input.requirements;
-    if (value === null) {
-      fields.requirements = [];
-    } else {
-      if (!Array.isArray(value) || !value.every((item) => typeof item === 'string')) {
-        return { problem: 'requirements has to be a list of text' };
-      }
-      const list = (value as string[]).map(oneLine).filter((item) => item !== '');
-      if (list.length > MOST_REQUIREMENTS) return { problem: `You can list at most ${MOST_REQUIREMENTS} requirements` };
-      if (list.some((item) => letters(item) > REQUIREMENT_LETTERS)) {
-        return { problem: `A requirement can be at most ${REQUIREMENT_LETTERS} letters` };
-      }
-      fields.requirements = list;
-    }
-  }
-
-  // apply_url: optional, and only a normal web link. the frontend opens it in a new tab, and a
-  // "javascript:..." link would run code on our site instead (jobs.sql step 3 checks this too)
-  if (has('apply_url')) {
-    const value = input.apply_url;
-    if (value === null || value === '') {
-      fields.apply_url = null;
-    } else {
-      if (typeof value !== 'string') return { problem: 'apply_url has to be a web address' };
-      const text = value.trim();
-      // no spaces or invisible/control characters inside it (the tracker refuses links with
-      // spaces too), then it has to be a real http(s) address
-      let url: URL | null = null;
-      if (!/[\s\p{C}]/u.test(text)) {
-        try { url = new URL(text); } catch { /* not a web address at all: handled just below */ }
-      }
-      if (!url || (url.protocol !== 'http:' && url.protocol !== 'https:')) {
-        return { problem: 'apply_url has to be a web address starting with https:// or http://' };
-      }
-      // url.href is the address written the standard way (e.g. a typed "HTTPS://Acme.com"
-      // becomes "https://acme.com/"), so that's what we save. Its length is checked after,
-      // because writing it the standard way can make it longer
-      if (letters(url.href) > MOST_URL_LETTERS) {
-        return { problem: `apply_url can be at most ${MOST_URL_LETTERS} letters` };
-      }
-      fields.apply_url = url.href;
-    }
-  }
-
-  if (partial && Object.keys(fields).length === 0) {
-    return { problem: 'Nothing to change' };
-  }
-  return { fields };
-}
-
-// what the database's own rules say, as a message. 23514 = a check rule in jobs.sql refused it.
-// readJobFields checks the same things first, so this only happens if the two ever disagree
-function saveFailed(res: express.Response, what: string, error: { code?: string }) {
-  console.error(`${what} failed:`, error);
-  if (error.code === '23514') return res.status(400).json({ error: 'That job breaks one of our listing rules' });
-  return res.status(500).json({ error: 'Database error' });
-}
+// ---------- (the employer and admin routes used to be here) ----------
+// Anthony's JB5 routes (GET /mine, POST /, PATCH /:id, POST /:id/close, DELETE /:id) were removed
+// on 2026-12-05, when the employer portal started (decision C7/D27 in the team's notes): every
+// employer action moves to its own router, /api/employer (employer.ts), and every admin action to
+// /api/admin, so each action has exactly ONE route that can do it, checked in one place. No page
+// called the old routes. His field checks (readJobFields) and their tests moved to listing-rules.ts.
+// GET /mine needed to sit above GET /:id below; now "mine" just isn't shaped like a job id, so
+// GET /api/jobs/mine is a plain 404 (tested in routes.test.ts)
 
 
-// JB5a: GET /api/jobs/mine (employer). Above GET /:id on purpose: otherwise Express would
-// treat "mine" as a job id and send it to that route.
-// every status (pending, open, closed), so employers can see what's still waiting for an admin
-router.get('/mine', authenticateToken, requireRole('employer'), async (req, res) => {
-  const { data: jobs, error } = await supabase
-    .from('jobs')
-    .select(JOB_COLUMNS)
-    .eq('source', 'employer')
-    .eq('posted_by', req.user!.id)
-    .order('created_at', { ascending: false })
-    .order('id')
-    // MOST_JOBS_PER_EMPLOYER caps how many there can be, so one page holds them all
-    // (the cap is soft, see above, so a few extra past it would be the oldest ones)
-    .limit(MOST_JOBS_PER_EMPLOYER);
-
-  if (error) {
-    console.error('my jobs lookup failed:', error);
+// Company details are read only when someone opens a listing. The database checks public
+// visibility and returns just the three checked profile fields, with no contact information.
+router.get('/:id/company', async (req, res) => {
+  if (!UUID.test(req.params.id)) return res.status(404).json({ error: 'Job not found' });
+  const { data, error } = await supabase.rpc('public_job_company', { target_job: req.params.id });
+  if (error && !['PGRST202', '42883'].includes(error.code)) {
+    console.error('public company lookup failed:', error);
     return res.status(500).json({ error: 'Database error' });
   }
-  res.json({ jobs });
+  return res.json({ company: data ?? null });
 });
-
-
-// JB5b: POST /api/jobs (employer)
-router.post('/', authenticateToken, requireRole('employer'), async (req, res) => {
-  const read = readJobFields(req.body, false);
-  if ('problem' in read) {
-    return res.status(400).json({ error: read.problem });
-  }
-  const me = req.user!.id;
-
-  // the company name comes from the employer's profile (JB4 saved it), never from the body,
-  // so nobody can post as a company they didn't sign up with. and how many jobs they have
-  // already (open + pending, and in total), for the caps. (head: true = only the count, not the rows)
-  const mine = () => supabase.from('jobs').select('id', { count: 'exact', head: true }).eq('source', 'employer').eq('posted_by', me);
-  const [profile, active, total] = await Promise.all([
-    supabase.from('profiles').select('company_name').eq('id', me).maybeSingle(),
-    mine().neq('status', 'closed'),
-    mine(),
-  ]);
-  const lookupError = profile.error ?? active.error ?? total.error;
-  if (lookupError) {
-    console.error('employer lookup before posting failed:', lookupError);
-    return res.status(500).json({ error: 'Database error' });
-  }
-  const organization = profile.data?.company_name;
-  if (typeof organization !== 'string' || organization.trim() === '') {
-    // an employer made by hand in the SQL Editor might not have one
-    return res.status(409).json({ error: 'Your account needs a company name before you can post' });
-  }
-  if ((active.count ?? 0) >= MOST_ACTIVE_JOBS_PER_EMPLOYER) {
-    return res.status(409).json({ error: `You can have at most ${MOST_ACTIVE_JOBS_PER_EMPLOYER} open or waiting jobs. Close an old one first` });
-  }
-  if ((total.count ?? 0) >= MOST_JOBS_PER_EMPLOYER) {
-    return res.status(409).json({ error: `You've reached the most jobs one account can post (${MOST_JOBS_PER_EMPLOYER}). Ask an admin for help` });
-  }
-
-  // ...read.fields first, then the fields only the server decides, so these always win
-  const { data: job, error } = await supabase
-    .from('jobs')
-    .insert({
-      ...read.fields,
-      organization,
-      source: 'employer',
-      posted_by: me,
-      external_id: null,
-      // a verified employer's job shows right away. otherwise it waits for an admin
-      status: req.employerVerified ? 'open' : 'pending',
-    })
-    .select(JOB_COLUMNS)
-    .single();
-
-  if (error) return saveFailed(res, 'job insert', error);
-
-  // so Opportunities shows the new job right away (instead of after the 5-minute copy runs out).
-  // only for an open job: a pending one isn't in that list, so there's nothing to forget
-  if ((job as unknown as JobRow).status === 'open') forgetOpenJobs();
-  res.status(201).json({ job });
-});
-
-
-// a job row from JOB_COLUMNS. supabase-js can't work out the type itself because JOB_COLUMNS
-// is built from two strings joined together, so we tell TypeScript the part we use
-type JobRow = Record<string, unknown> & { status: 'pending' | 'open' | 'closed' };
-
-// the :id in the address if it's shaped like a job id (a uuid), otherwise null.
-// checking the shape first matters: something like "abc" would make Postgres throw
-// "invalid input syntax for type uuid", which we'd turn into a 500 instead of a 404.
-// (typeof: with middleware in front of a route, TypeScript only knows a param as "text or a list")
-function jobIdFrom(req: express.Request): string | null {
-  const id = req.params.id;
-  return typeof id === 'string' && UUID.test(id) ? id : null;
-}
-
-// the part of each change that's the same for PATCH and close: only employer-posted jobs, and
-// an employer only their own (an admin may change any employer's job).
-// onlyOpen: true changes the job only if it's open right now (see close below).
-// gives back the updated job, null if there was no such job (or it isn't theirs, or it wasn't
-// open), or 'error' (already answered)
-async function updateEmployerJob(req: express.Request, res: express.Response, id: string, changes: Record<string, unknown>,
-  what: string, options: { onlyOpen?: boolean } = {}) {
-  let query = supabase
-    .from('jobs')
-    .update(changes)
-    .eq('id', id)
-    // imported jobs belong to their outside site: the importer would undo any change anyway
-    .eq('source', 'employer');
-  if (req.role !== 'admin') query = query.eq('posted_by', req.user!.id);
-  if (options.onlyOpen) query = query.eq('status', 'open');
-
-  const { data: job, error } = await query.select(JOB_COLUMNS).maybeSingle();
-  if (error) {
-    saveFailed(res, what, error);
-    return 'error';
-  }
-  return job as unknown as JobRow | null;
-}
-
-// an employer job this person may manage (the same "yours, or you're an admin" rule as above),
-// for working out why a close or delete didn't change anything.
-// gives back the job, null if there's no such job (or it isn't theirs), or 'error' (already answered)
-async function findEmployerJob(req: express.Request, res: express.Response, id: string) {
-  let query = supabase.from('jobs').select(JOB_COLUMNS).eq('id', id).eq('source', 'employer');
-  if (req.role !== 'admin') query = query.eq('posted_by', req.user!.id);
-  const { data, error } = await query.maybeSingle();
-  if (error) {
-    console.error('job lookup failed:', error);
-    res.status(500).json({ error: 'Database error' });
-    return 'error';
-  }
-  return data as unknown as JobRow | null;
-}
-
-
-// JB5c: PATCH /api/jobs/:id (the employer who posted it, or an admin)
-// changes only the fields that are in the body. status can't be changed here: closing has its
-// own route, and opening a pending job is the admin's verify_employer
-router.patch('/:id', authenticateToken, requireRole('employer', 'admin'), async (req, res) => {
-  // someone else's job and a job that doesn't exist both get the same 404, so this route
-  // can't be used to find out which ids exist (pending jobs are meant to be hidden)
-  const id = jobIdFrom(req);
-  if (!id) return res.status(404).json({ error: 'Job not found' });
-
-  const read = readJobFields(req.body, true);
-  if ('problem' in read) {
-    return res.status(400).json({ error: read.problem });
-  }
-
-  const job = await updateEmployerJob(req, res, id, read.fields, 'job update');
-  if (job === 'error') return;
-  if (!job) return res.status(404).json({ error: 'Job not found' });
-
-  // only an open job is in Opportunities' kept list (PATCH never changes the status)
-  if (job.status === 'open') forgetOpenJobs();
-  res.json({ job });
-});
-
-
-// JB5c: POST /api/jobs/:id/close (the employer who posted it, or an admin)
-// a closed job leaves the lists but its link still works (GET /:id says it's closed).
-// closing twice is fine: the job just stays closed.
-// a PENDING job can't be closed. Closed jobs can be opened by anyone with the link, so closing
-// a job no admin has checked would publish it without a review (an unverified "employer"
-// could post a scam, close it, and share the link). A pending job is deleted instead (below)
-router.post('/:id/close', authenticateToken, requireRole('employer', 'admin'), async (req, res) => {
-  const id = jobIdFrom(req);
-  if (!id) return res.status(404).json({ error: 'Job not found' });
-
-  // only an OPEN job changes (in the same query, so nothing can change in between)
-  const job = await updateEmployerJob(req, res, id, { status: 'closed' }, 'job close', { onlyOpen: true });
-  if (job === 'error') return;
-  if (!job) {
-    // nothing changed: there's no such job (for this person), it's pending, or it's closed already
-    const found = await findEmployerJob(req, res, id);
-    if (found === 'error') return;
-    if (!found) return res.status(404).json({ error: 'Job not found' });
-    if (found.status === 'pending') {
-      return res.status(409).json({ error: 'This job is still waiting for an admin, so nobody can see it yet. Delete it instead' });
-    }
-    // open: it was pending a moment ago, and an admin opened it in between our two questions
-    // to the database. Rare, and pressing Close again works, so say so instead of guessing
-    if (found.status === 'open') {
-      return res.status(409).json({ error: 'This job just changed. Try closing it again' });
-    }
-    // closed already: nothing to do (and Opportunities' list didn't change)
-    return res.json({ job: found });
-  }
-
-  forgetOpenJobs();
-  res.json({ job });
-});
-
-
-// JB5d: DELETE /api/jobs/:id -> 204
-// an admin: any job, for removing a listing for good (a scam, a duplicate).
-//   careful: an imported job comes back the next time the importer runs, if its site still
-//   lists it. students' tracker cards for a deleted job stay, just without the link
-//   (applications.job_id is "on delete set null" in applications.sql)
-// an employer: only their own job, and only while it's still pending (nobody has seen it, so
-//   nothing is lost; this is how they take back a post). A job students may have seen or saved
-//   is closed instead, so its link keeps working
-router.delete('/:id', authenticateToken, requireRole('employer', 'admin'), async (req, res) => {
-  const id = jobIdFrom(req);
-  if (!id) return res.status(404).json({ error: 'Job not found' });
-
-  // .select gives back what was deleted, so we can tell "deleted" from "wasn't there"
-  let query = supabase.from('jobs').delete().eq('id', id);
-  if (req.role !== 'admin') {
-    query = query.eq('source', 'employer').eq('posted_by', req.user!.id).eq('status', 'pending');
-  }
-  const { data: deleted, error } = await query.select('id, status');
-
-  if (error) {
-    console.error('job delete failed:', error);
-    return res.status(500).json({ error: 'Database error' });
-  }
-  if (deleted.length === 0) {
-    if (req.role !== 'admin') {
-      // their own job, but not pending anymore: say what to do instead
-      const found = await findEmployerJob(req, res, id);
-      if (found === 'error') return;
-      if (found) {
-        return res.status(409).json({ error: 'Students may have seen this job, so it can only be closed, not deleted' });
-      }
-    }
-    return res.status(404).json({ error: 'Job not found' });
-  }
-
-  // only an open job was in Opportunities' kept list
-  if (deleted[0]!.status === 'open') forgetOpenJobs();
-  res.status(204).end();
-});
-
 
 // JB3c: GET /api/jobs/:id
 router.get('/:id', async (req, res) => {
@@ -1256,15 +824,16 @@ router.get('/:id', async (req, res) => {
     return res.status(404).json({ error: 'Job not found' });
   }
 
-  const { data: job, error } = await supabase
+  const { data: job, error } = await publicJobsWith((columns) => supabase
     .from('jobs')
-    .select(JOB_COLUMNS)
+    .select(columns)
     .eq('id', id)
-    // pending jobs stay hidden until an admin verifies the employer.
-    // closed jobs are still shown (the frontend can say "this listing is closed"),
-    // so a link a student saved doesn't suddenly turn into "not found".
-    .neq('status', 'pending')
-    .maybeSingle();
+    // only the statuses a saved link may still reach (job-status.ts): open, paused, closed.
+    // Paused and closed jobs are still shown (the frontend can say "this listing is closed"),
+    // so a link a student saved doesn't suddenly turn into "not found". Everything else
+    // (waiting for an admin, a draft, taken down) is "not found", like a job that never existed
+    .in('status', LINKABLE_STATUSES)
+    .maybeSingle());
 
   if (error) {
     console.error('job lookup failed:', error);
@@ -1275,7 +844,12 @@ router.get('/:id', async (req, res) => {
     return res.status(404).json({ error: 'Job not found' });
   }
 
-  res.json({ job });
+  // a job you can't apply to anymore (paused or closed) comes back without its apply link,
+  // so no page can show an Apply button for it, even one that only checks for the link
+  // (Opportunities shows Apply only when there's a link).
+  // ("as": supabase-js can't work out the row's type from a column list built in code)
+  const row = job as unknown as Record<string, unknown>;
+  res.json({ job: row.status === 'open' ? row : { ...row, apply_url: null } });
 });
 
 export default router;

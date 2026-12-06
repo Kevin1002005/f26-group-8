@@ -12,6 +12,8 @@
 import express from 'express';
 import { supabase } from './db.js';
 import { authenticateToken } from './middleware.js';
+// the job statuses a student may still save (open, paused, closed): job-status.ts
+import { LINKABLE_STATUSES } from './job-status.js';
 
 const router = express.Router();
 
@@ -137,15 +139,16 @@ router.post('/', async (req, res) => {
   if (body.job_id !== undefined && body.job_id !== null) {
     // a real job: check it's one of ours, and copy what the tracker shows FROM the jobs
     // table, never from the request (a student could otherwise put any words on a card).
-    // pending jobs are still hidden from students (an admin hasn't verified the employer)
+    // only jobs a student can reach by link (open, paused, closed: job-status.ts). A job
+    // waiting for an admin, a draft, or one that was taken down is "not found" here too
     if (typeof body.job_id !== 'string' || !UUID.test(body.job_id)) {
       return res.status(400).json({ error: 'Unknown job' });
     }
     const { data: job, error } = await supabase
       .from('jobs')
-      .select('title, organization, deadline, apply_url')
+      .select('title, organization, deadline, apply_url, status')
       .eq('id', body.job_id)
-      .neq('status', 'pending')
+      .in('status', LINKABLE_STATUSES)
       .maybeSingle();
     if (error) {
       console.error('application job lookup failed:', error);
@@ -154,8 +157,10 @@ router.post('/', async (req, res) => {
     if (!job) {
       return res.status(404).json({ error: 'Job not found' });
     }
+    // the card keeps the apply link only while the job is open: a paused or closed job can't be
+    // applied to (GET /api/jobs/:id leaves the link out too), so the card shouldn't offer it
     row = { student_id: studentId, job_id: body.job_id, title: job.title, organization: job.organization, deadline: job.deadline, status, notes,
-      ...extra.details, link: job.apply_url };
+      ...extra.details, link: job.status === 'open' ? job.apply_url : null };
   } else if ((body.example_id !== undefined && body.example_id !== null) || body.title !== undefined) {
     // a made-up example job (opportunities.js), or one the student found on another site
     // and typed in. The server doesn't know those, so the card's words come from the

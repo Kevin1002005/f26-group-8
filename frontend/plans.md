@@ -8,6 +8,9 @@ Phase two build plan (written 2026-10-26, status updated 2026-11-14)
     Roles and permissions: https://claude.ai/artifact/NtQNQjcXfnghXhAC1optbw
     Backend tasks already planned (J1, S4, S5, S6) live in backend/plans.md. This file
     does not repeat them; it says which frontend tasks wait on them.
+    2026-12-05: the employer portal (docs/employer-portal/, decisions in 20-decisions-v2.md,
+    packages P0-P15 in 22-tpm-build-plan.md) takes over F8, F11, F13, and F19 below. Each of
+    those tasks now says which package builds it.
 
     Like backend/plans.md: each task lists the files it touches, so different people
     (or Claude sessions) can work on different tasks at the same time without editing
@@ -354,9 +357,17 @@ Frontend tasks
         bar after adding a link: it must still fit on one row under the name.
         The About page's top bar (guests) gets an Opportunities link too.
 
-    [ ] F8 - Real roles on the website                 files: frontend/src/login-status.js,
+    [~] F8 - Real roles on the website                 files: frontend/src/login-status.js,
                                                               frontend/src/use-current-user.js (new)
         needs: backend S4 (with role) and B3, and J1.
+        Built 2026-12-05 in the employer portal's P2 (22-tpm-build-plan.md), as
+        data/my-account.js instead: useMyAccount() asks GET /api/auth/me and gives the role,
+        company name, and employer status (this browser keeps a copy, so the right top bar
+        shows at once). NavBar, AccountMenu, RequireLogin (only={[...]}), and /home (RoleHome
+        in App.jsx) use it. use-current-user.js still gives the name and initials (from the
+        profile and the login), and logged-out visitors get role null, not 'guest'.
+        Left: P2's review gate (QA re-check, Designer, FDE) before this counts as done.
+        The original plan, for reference:
         - use-current-user.js: a small hook that calls api('/auth/me') once and shares
           the answer ({ user, role, loading }). Guests (no Supabase session) get role 'guest'
           without calling the backend.
@@ -396,11 +407,15 @@ Frontend tasks
         jobs), so tell Roemer. Add loading ("Loading opportunities...") and error states
         (message + Try again). Remove the Examples tag.
 
-    [ ] F11 - Post a job page (employers)             files: frontend/src/pages/PostJob.jsx (new),
-                                                              index.css ("Post a job page"), App.jsx
-        needs: B6, F8. Route /post-job, also used for editing (/post-job/:id). Every Job field,
-        labels on everything, inline errors next to the field, a preview of the card before
-        posting. Non-employers see why they can't post.
+    [x] F11 - Post a job page (employers)             files: frontend/src/pages/employer/PostOpportunity.jsx (new),
+                                                              index.css ("Employer pages: post form"), App.jsx
+        Moved 2026-12-05: the employer portal's P9 (22-tpm-build-plan.md) builds it at
+        /employer/post (editing at /employer/listings/:id/edit), inside the employer pages.
+        needs: P8 (create, edit, and submit on the backend). Every listing starts as a draft;
+        nothing goes live until our team approves it (D1). Sections, Save draft, errors by
+        each field, and a preview in Discovery's own pop-up: see 13-discussion-designer.md.
+        (Replaces the old plan: /post-job and PostJob.jsx. Only employer accounts reach it;
+        RequireLogin sends anyone else to their own home page.)
 
     [x] F12 - Tracker and Apply use the backend       files: ApplicationTracker.jsx, data/tracker.js,
                                                               Discovery.jsx
@@ -418,9 +433,17 @@ Frontend tasks
         in Submitted (D8 has no 'applied' column), saved or not; the pop-up says so, and it can
         be moved back on the tracker. Notes have a box on each card (F4).
 
-    [ ] F13 - Applicants view (employers)             files: frontend/src/pages/Applicants.jsx (new),
-                                                              index.css ("Applicants page"), App.jsx
-        needs: B7, F8. Route /opportunities/:id/applicants. The job owner and staff only.
+    [x] F13 - Applicants tab (employers)              files: frontend/src/pages/employer/Applicants.jsx (new),
+                                                              index.css ("Employer pages: applicants"), App.jsx
+        Changed 2026-12-05 (decision D20): employers NEVER see who saved, applied to, or viewed
+        a listing. Students apply on the employer's own link, and ScoutSearch never collects
+        applications or shares student information. So there's no list of applicants:
+        - P6: the Applicants tab only explains this ("Students apply on your link. ScoutSearch
+          never collects applications or shares student information.").
+        - P14 (last milestone, after the P13 counter API): a weekly "Apply button presses" count
+          per listing. Under 5 it says "fewer than 5" (the server never sends a smaller number).
+          No views, saves, or tracker counts. The Privacy Policy and Terms change first (P15).
+        (Replaces the old plan: /opportunities/:id/applicants for the job owner and staff.)
 
     [ ] F14 - Events use the backend                  files: Events.jsx
         needs: B9, F8. Read /api/events; a "Create event" form for staff and employers.
@@ -466,8 +489,15 @@ Frontend tasks
           (Save + View listing), mixed in with student updates.
         - A "Listings" tab next to "For you" and "Following".
 
-    [ ] F19 - Review page for admins                  files: frontend/src/pages/ReviewListings.jsx (new),
-                                                              index.css ("Review listings page"), App.jsx
+    [x] F19 - Review page for admins                  files: frontend/src/pages/admin/AdminReview.jsx,
+                                                              data/admin.js, index.css ("Admin page"), App.jsx
+        2026-12-05: the admin page exists at /admin (pages/admin/AdminReview.jsx) from the
+        employer portal's P4: its Companies tab verifies, rejects, or suspends employers. Only
+        admin accounts reach it (RequireLogin only={["admin"]}), the top bar's Review link
+        opens it, and the backend checks the role too.
+        Listings supports approval and edits (P7). Reports supports dismissal, takedown,
+        and company suspension when applicable (P12). Imported listings can be reported.
+        The original plan, for reference:
         needs: D2, B3, B4, B16. Route /admin/listings, inside RequireLogin, admins only (the
         backend checks the role too; hiding the page is never the protection).
         - A list of pending listings: title, organization, source, why it's pending ("marked
@@ -488,7 +518,8 @@ into backend/plans.md, which stays their file)
     B6       jobs table + RLS + the /api/jobs routes                        blocks F10, F11
     B7       applications table + RLS + routes                              blocks F12, F13
              Done 2026-11-15 (Kevin): backend/sql/applications.sql, backend/src/applications.ts.
-             F13 still needs a route for job owners to see who saved their job
+             F13 needs no route for this: employers never see who saved or applied to their
+             listing (D20 in docs/employer-portal/20-decisions-v2.md, see F13)
     B8       resumes table + RLS + routes                                   blocks F15
              Done 2026-11-15 (Kevin): backend/sql/resumes.sql, backend/src/resumes.ts
     B9       events table + RLS + routes                                    blocks F14

@@ -1,14 +1,21 @@
 // Signup.jsx is the Sign up page (yoursite.com/signup).
 // Signing up takes 2 steps, both shown in the same box on this page:
-//   Step 1: Name and Email (or Google), then "Continue".
+//   Step 1: "Who are you signing up as?" (Student or Employer), Name and Email
+//           (or Google), then "Continue".
 //   Step 2: Password and "Confirm password" (typed twice, so a typo is caught).
 // Then a third screen says "Check your email".
 // Step 2 makes a real account in Supabase (supabase.auth.signUp). Supabase
 // emails a link to confirm the address, and clicking it logs you in.
 // (If the team turns off "Confirm email" in Supabase, you're logged in
 // right away instead, and the third screen is skipped.)
+// Employers (people who post positions for an organization) pick Employer on
+// step 1. /signup?as=employer opens the page with Employer already picked. The
+// choice is saved with the account and carried through the "confirm your email"
+// link and the Google login (?next=employer), so employers land on the employer
+// setup (pages/employer/EmployerSetup.jsx) and never see the student guide.
 // It looks like the About page (same background, top bar, fonts, and button).
-// The styles for this page are in index.css, under "Sign up page".
+// The styles for this page are in index.css, under "Sign up page" and
+// "Sign up page: role choice".
 
 // useState lets the page remember a value and redraw itself when it changes.
 // useRef keeps a reference to something on the screen (here: the page's heading),
@@ -17,7 +24,8 @@
 import { useEffect, useRef, useState } from 'react';
 // Link makes a clickable link to another page of our site.
 // useNavigate lets the page send the user to another page of our site.
-import { Link, useNavigate } from 'react-router';
+// useLocation tells the page what's in the address bar (for ?as=employer).
+import { Link, useLocation, useNavigate } from 'react-router';
 // SmoothLink is a Link that fades smoothly to the next page (components/SmoothLink.jsx).
 import SmoothLink from '../components/SmoothLink.jsx';
 // ServiceLogo draws the Google logo (components/ServiceLogo.jsx).
@@ -67,6 +75,16 @@ function Signup() {
     const [name, setName] = useState('');
     const [email, setEmail] = useState('');
 
+    // "Who are you signing up as?": 'student' (picked unless the address says
+    // otherwise) or 'employer'. /signup?as=employer (the About page's "Sign up as
+    // an employer" button) starts with Employer picked.
+    // location.search is the "?..." part of the address
+    const location = useLocation();
+    const [signupAs, setSignupAs] = useState(
+        () => (new URLSearchParams(location.search).get('as') === 'employer' ? 'employer' : 'student'),
+    );
+    const isEmployer = signupAs === 'employer';
+
     // "message" is the text shown above the Sign up button on step 2. It
     // starts empty (''). Calling setMessage('...') changes it, and React
     // updates the page.
@@ -89,7 +107,7 @@ function Signup() {
     // because the page just opened)
     const stepJustChanged = useRef(false);
 
-    // navigate('/discovery') // Sends the user to Opportunities (the home page) after signing up
+    // navigate('/welcome') // Sends the user to their welcome guide after signing up
     const navigate = useNavigate();
 
     // Runs after the page is redrawn because "step" changed. Without this,
@@ -118,11 +136,13 @@ function Signup() {
         // This leaves our site and goes to Google's sign-in page.
         // redirectTo is where Google sends you back afterward. It's the Log in
         // page on purpose: that page finishes logging you in and then goes
-        // to Opportunities, the home page (see the useEffect in Login.jsx).
+        // to your welcome guide or home page (see the useEffect in Login.jsx).
+        // Employers come back to /login?next=employer, so Log in sends them to
+        // the employer setup: Google can't carry the Student / Employer choice.
         // window.location.origin is the start of our address (http://localhost:5173)
         const { error } = await supabase.auth.signInWithOAuth({
             provider: 'google',
-            options: { redirectTo: window.location.origin + '/login' },
+            options: { redirectTo: window.location.origin + (isEmployer ? '/login?next=employer' : '/login') },
         });
         // An error here means Supabase isn't set up right (for example, the
         // keys in .env.local are missing). Step 1 has no message box to show
@@ -225,19 +245,24 @@ function Signup() {
         // so our own database never sees it.
         // - options.data is saved with the account. full_name is the same
         //   name Google uses, so the top bar shows your name either way
-        //   (see use-current-user.js)
+        //   (see use-current-user.js). Employers also get signup_as: 'employer',
+        //   so the site remembers the choice even if they leave before finishing
+        //   the employer setup (data/my-account.js). It's only a hint: becoming an
+        //   employer still happens on the setup page, and the server checks it
         // - emailRedirectTo is where the "confirm your email" link sends you:
         //   the Log in page, which finishes logging you in. "?next=welcome"
         //   tells it you're new, so it opens the welcome guide right away
-        //   instead of Opportunities (see pageAfterLogin in Login.jsx)
+        //   instead of your home page; "?next=employer" opens the employer setup
+        //   instead (see pageAfterLogin in Login.jsx)
+        const accountData = isEmployer ? { full_name: name.trim(), signup_as: 'employer' } : { full_name: name.trim() };
         let data, error;
         try {
             ({ data, error } = await supabase.auth.signUp({
                 email: email,
                 password: form.password.value,
                 options: {
-                    data: { full_name: name.trim() },
-                    emailRedirectTo: window.location.origin + '/login?next=welcome',
+                    data: accountData,
+                    emailRedirectTo: window.location.origin + (isEmployer ? '/login?next=employer' : '/login?next=welcome'),
                 },
             }));
         } catch (thrown) {
@@ -273,9 +298,10 @@ function Signup() {
             // a Home button instead of "Log in" and "Sign up" (and your resume
             // and tracker are kept under your own account, see login-status.js)
             markLoggedIn(data.session.user.id);
-            // Go to the welcome guide, to set up your profile (pages/Welcome.jsx).
+            // Go to the welcome guide, to set up your profile (pages/Welcome.jsx),
+            // or the employer setup for employers (pages/employer/EmployerSetup.jsx).
             // replace: Back from the guide skips the finished Sign up form
-            navigate('/welcome', { replace: true });
+            navigate(isEmployer ? '/employer/setup' : '/welcome', { replace: true });
             return;
         }
 
@@ -368,6 +394,51 @@ function Signup() {
                                     noValidate turns off the browser's own "Please fill out this
                                     field" bubbles, so our red messages under the boxes show instead */}
                                 <form onSubmit={handleContinue} noValidate>
+                                    {/* "Who are you signing up as?": two choices (radio buttons),
+                                        Student or Employer. <fieldset> and <legend> group them under
+                                        the question, which screen readers read with each choice (WCAG).
+                                        Each whole box is a <label>, so clicking anywhere on it picks
+                                        it. The two radio buttons share name="signupAs", so picking
+                                        one un-picks the other, and the arrow keys move between them */}
+                                    <fieldset className="signup-role-group">
+                                        <legend className="signup-label signup-role-question">Who are you signing up as?</legend>
+                                        <label className="signup-role-choice">
+                                            <input
+                                                type="radio"
+                                                name="signupAs"
+                                                value="student"
+                                                className="signup-role-radio"
+                                                checked={signupAs === 'student'}
+                                                onChange={() => setSignupAs('student')}
+                                            />
+                                            <span className="signup-role-text">
+                                                <span className="signup-role-name">Student</span>
+                                                <span className="signup-role-description">
+                                                    I'm in high school or college and looking for opportunities.
+                                                </span>
+                                            </span>
+                                        </label>
+                                        <label className="signup-role-choice">
+                                            <input
+                                                type="radio"
+                                                name="signupAs"
+                                                value="employer"
+                                                className="signup-role-radio"
+                                                checked={signupAs === 'employer'}
+                                                onChange={() => setSignupAs('employer')}
+                                            />
+                                            <span className="signup-role-text">
+                                                <span className="signup-role-name">Employer</span>
+                                                <span className="signup-role-description">
+                                                    I want to post positions for students. Our team checks your
+                                                    organization and every listing first.
+                                                </span>
+                                            </span>
+                                        </label>
+                                        {/* For grown-ups helping a student look */}
+                                        <p className="signup-role-note">Parents and counselors don't need an account.</p>
+                                    </fieldset>
+
                                     {/* htmlFor="name" connects this label to the input with id="name".
                                         Clicking the label focuses the input, and screen readers read
                                         the label out loud (WCAG) */}
@@ -524,7 +595,8 @@ function Signup() {
                             <>
                                 {/* The email is in bold, so a typo is easy to spot */}
                                 <p className="signup-intro">
-                                    We sent a link to <span className="signup-sent-email">{email}</span>. Click it to confirm your email, and you'll be logged in.
+                                    We sent a link to <span className="signup-sent-email">{email}</span>. Click it to confirm your email, and you'll be logged in
+                                    {isEmployer ? ' and taken to set up your employer account.' : '.'}
                                 </p>
                                 {/* The last sentence is there on purpose: if the email already
                                     had an account, Supabase doesn't say so (so nobody can find
@@ -548,10 +620,13 @@ function Signup() {
 
                 {/* What signing up means, before anyone does it: the rules, the youngest
                     age allowed (COPPA: no accounts for children under 13), and how we
-                    handle their information. Under the box, so it shows on both steps */}
+                    handle their information. Under the box, so it shows on both steps.
+                    Employers confirm more: they're adults, and they may post for their
+                    organization (many students are under 18) */}
                 <p className="signup-legal">
                     By signing up, you agree to the <Link to="/terms-of-service">Terms of Service</Link> and
-                    confirm you're 13 or older. See how we handle your information in the{' '}
+                    confirm you're {isEmployer ? "18 or older and allowed to post for your organization" : '13 or older'}.
+                    See how we handle your information in the{' '}
                     <Link to="/privacy-policy">Privacy Policy</Link>.
                 </p>
 

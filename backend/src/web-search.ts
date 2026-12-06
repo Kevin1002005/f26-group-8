@@ -19,7 +19,7 @@
 import { Router, type Request, type Response } from 'express';
 import { supabase } from './db.js';
 import { authenticateToken } from './middleware.js';
-import { JOB_COLUMNS, openJobs, forgetOpenJobs } from './jobs.js';
+import { PUBLIC_JOB_COLUMNS, openJobs, forgetOpenJobs } from './jobs.js';
 import { studentFrom, fitFor, type FitJob } from './fit.js';
 // mainResumeOf: Best fit reads the student's MAIN resume (they can keep up to 5, resume-set.ts)
 import { mainResumeOf } from './resume-set.js';
@@ -268,7 +268,7 @@ router.post('/', authenticateToken, async (req: Request, res: Response) => {
       const { data, error } = await supabase
         .from('jobs')
         .upsert(fresh.map((job) => ({ ...job, status: 'open', last_seen_at: now })), { onConflict: 'source,external_id' })
-        .select(JOB_COLUMNS);
+        .select(PUBLIC_JOB_COLUMNS);
       if (error) {
         // 23514: the database refused the source name 'web' (jobs.sql step 4 hasn't been run again)
         console.error(error.code === '23514' ? 'web search: saving failed: run jobs.sql step 4 again (it adds the \'web\' source)' : 'web search: saving failed', error);

@@ -58,6 +58,10 @@ import { undecided } from "../data/majors.js";
 // accountKey keeps each account's hidden companies apart on a shared computer, and
 // useLoggedInId says who's logged in (null for a guest, see "Guests" below) (login-status.js)
 import { accountKey, loggedInId, useLoggedInId } from "../login-status.js";
+// useMyAccount says what kind of account is logged in: a student, an employer, or
+// an admin (data/my-account.js). Employers and admins browse the guest way (see "Guests" below)
+import { useMyAccount } from "../data/my-account.js";
+import { reportListing, reportReasons } from "../data/reports.js";
 // isPastDeadline says if a job's deadline has gone by (it then says "Closed").
 // isDueWithin says if it's due in the next few days, and initialsOf makes the "GL" for a logo.
 import { initialsOf, isDueWithin, isPastDeadline } from "../data/opportunities.js";
@@ -111,7 +115,10 @@ const typeValues = { Internship: "internship", "Co-op": "co-op", Research: "rese
 // The names on the left are what the table and the pop-up read; the names on
 // the right are the backend's (see JOB_COLUMNS in backend/src/jobs.ts).
 // "??" means "if this is missing (null), use the thing on the right instead".
-function toOpportunity(job) {
+// The employer and admin previews use this same public presentation.
+// eslint-disable-next-line react-refresh/only-export-components
+export function toOpportunity(job) {
+  const employerPosted = job.source === "employer";
   return {
     id: job.id,
     // "Greenline Labs" -> "GL", for the square logo
@@ -123,11 +130,15 @@ function toOpportunity(job) {
     deadline: job.deadline, // can be null: many jobs don't list one
     description: job.description ?? "", // the whole description, for the pop-up
     tags: [], // the backend doesn't have skill tags yet
-    pay: job.pay_text, // can be null
-    requirements: job.requirements,
+    pay: employerPosted ? listingPay(job) : job.pay_text, // can be null
+    requirements: Array.isArray(job.requirements) ? job.requirements : [],
+    employerPosted,
+    verifiedEmployer: employerPosted && job.status === "open",
+    listingDetails: employerPosted ? listingDetails(job) : [],
     applyUrl: job.apply_url, // the original posting; Apply opens it
     // "open", or "closed" once the company took the posting down. The list only has open
-    // jobs, but a job opened from a link ("?job=...") can be closed (see isClosed below)
+    // jobs, but a job opened from a link ("?job=...") can be closed (see isClosed below),
+    // or "paused" (its employer stopped it for now, see isPaused below)
     status: job.status ?? "open",
     source: sourceNames[job.source] ?? job.source,
     // When the company posted it (an ISO time), or null if its job site didn't say.
@@ -144,6 +155,54 @@ function toOpportunity(job) {
     // job opened from a link (see checklistOf below)
     checklist: checklistOf(job),
   };
+}
+
+// The employer form can provide a pay range, even when its pay text is blank.
+function listingPay(job) {
+  if (job.pay_text) return job.pay_text;
+  const currency = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 2 });
+  const range = [...new Set([job.pay_min, job.pay_max].filter(Number.isFinite))];
+  if (range.length) {
+    const amount = range.map((value) => currency.format(value)).join(" to ");
+    return amount + (job.pay_period === "total" ? " total" : job.pay_period ? " per " + job.pay_period : "");
+  }
+  if (job.paid === true) return "Paid";
+  if (job.paid === false) return "Unpaid";
+  return null;
+}
+
+function readableChoices(values) {
+  if (!Array.isArray(values)) return null;
+  return values.map((value) => value.startsWith("grade-")
+    ? "Grade " + value.slice(6)
+    : value.replaceAll("-", " ")).join(", ");
+}
+
+// Student-facing listing fields only. Empty sections stay out of the dialog.
+function listingDetails(job) {
+  const when = (date) => date ? formatDate(date, { month: "short", day: "numeric", year: "numeric" }) : null;
+  return [
+    ["School level", {
+      "high-school": "High school", college: "College", both: "High school and college",
+    }[job.level]],
+    ["Department", job.department],
+    ["Work setting", { "on-site": "On-site", remote: "Remote", hybrid: "Hybrid" }[job.setting]],
+    ["Employment type", { "full-time": "Full-time", "part-time": "Part-time", contract: "Contract" }[job.employment_type]],
+    ["Start date", when(job.start_date)],
+    ["End date", when(job.end_date)],
+    ["Schedule", job.schedule],
+    ["Duration", job.duration_weeks == null ? null : job.duration_weeks + (job.duration_weeks === 1 ? " week" : " weeks")],
+    ["Co-op term", job.coop_term],
+    ["Eligible school years", readableChoices(job.eligible_years)],
+    ["Minimum age", job.min_age == null ? null : job.min_age + " years"],
+    ["Eligible majors", readableChoices(job.eligible_majors)],
+    ["Minimum experience", job.min_experience_years == null ? null : job.min_experience_years + (job.min_experience_years === 1 ? " year" : " years")],
+    ["Responsibilities", job.responsibilities],
+    ["Skills", job.skills],
+    ["Benefits", job.benefits],
+    ["Required documents", readableChoices(job.required_documents)],
+    ["How to apply", job.apply_instructions],
+  ].filter(([, value]) => value && (typeof value === "string" || Array.isArray(value) && value.length > 0));
 }
 
 // The checklist of a job from the backend, keeping only items with words and
@@ -325,9 +384,21 @@ function postedOf(opportunity) {
 // took the posting down (status "closed"). A job saved on the tracker, or shared
 // in a link, can close after you first saw it. The backend still sends it then
 // (so the link doesn't turn into "not found"), and this makes the row and the
-// pop-up say "Closed" instead of offering an Apply that leads nowhere
+// pop-up say "Closed" instead of offering an Apply that leads nowhere.
+// Any status other than "open" counts (closed, paused, or one added later), so a
+// new status can never show an Apply by mistake. (The backend also sends those jobs
+// without their apply link, backend/src/jobs.ts)
 function isClosed(opportunity) {
-  return opportunity.status === "closed" || isPastDeadline(opportunity.deadline);
+  return opportunity.status !== "open" || isPastDeadline(opportunity.deadline);
+}
+
+// True for a job its employer paused (stopped for now). You can't apply (isClosed
+// is true too), but it may open again, so instead of "Closed" it says "Paused", and
+// its pop-up says "Not accepting applications right now" (decision D4 in
+// docs/employer-portal/20-decisions-v2.md). A deadline that has gone by wins:
+// then it's over for good, so it says "Closed" like any other
+function isPaused(opportunity) {
+  return opportunity.status === "paused" && !isPastDeadline(opportunity.deadline);
 }
 
 // ---------- Icons ----------
@@ -406,6 +477,12 @@ function ArrowIcon() {
 // and hiding a company. Save asks them to sign up instead (SignUpNote), and
 // Apply just opens the company's site. Nothing new is saved in a guest's
 // browser, and nothing about them is sent anywhere.
+// Employers and admins (logged in, but not students) see the page the same way,
+// read-only (decision D21 in docs/employer-portal/20-decisions-v2.md): isGuest is
+// true for them too. They get the public list, and no "Where are you in school?",
+// no Save, no "Picked for you", and no sign-up notes (they already have an
+// account). They keep the site's top bar (NavBar), and a line under the title
+// says they're seeing what students see. See browsingAs in DiscoveryPage
 
 // The top bar for guests: the logo (back to the About page), the sun/moon
 // button, Log in, and Sign up. It uses the About page's top bar styles
@@ -479,6 +556,8 @@ function SourceName(props) {
 // school (see profileLevel in Discovery): then one more line under the title
 // says what's here for you. props.isGuest is true when nobody is logged in:
 // then a line says so, with a link to sign up.
+// props.browsingAs is "employer" or "admin" when one of them is browsing (isGuest
+// is true then too): their line says so instead, with no sign-up link
 function DiscoveryHeader(props) {
   // Pressing Enter in a form normally reloads the whole page. This stops
   // that. The list already updates as you type, so Enter doesn't need to do
@@ -505,13 +584,20 @@ function DiscoveryHeader(props) {
         )}
         {/* Only for guests: what an account adds. It's always there for them
             (it doesn't change), so it isn't a role="status" message */}
-        {props.isGuest && (
+        {props.isGuest && !props.browsingAs && (
           <p className="discovery-head-text">
             You're browsing as a guest.{" "}
             <Link to="/signup" className="discovery-inline-link">
               Sign up free
             </Link>{" "}
             to save jobs, track deadlines, and see which jobs fit you best.
+          </p>
+        )}
+        {/* Only for employers and admins: they see the same list students do,
+            read-only (no Save, see "Guests" above) */}
+        {props.browsingAs && (
+          <p className="discovery-head-text">
+            You're browsing as {props.browsingAs === "admin" ? "an admin" : "an employer"}. Students see these same listings.
           </p>
         )}
       </div>
@@ -1454,6 +1540,9 @@ function ApplyChecklist(props) {
 //   isGuest            true when nobody is logged in (see "Guests" above): no
 //                      "Hide jobs from ...", and Save isn't an on/off
 //   askedToSignUp      true once a guest pressed Save: the note says to sign up
+//   readOnly           true for an employer or admin browsing (see "Guests" above):
+//                      no Save button at all (they have nothing to save to, and
+//                      don't need the sign-up note)
 //   trackerNotes       this job's notes on the tracker ("" if it isn't on it)
 //   trackerStage       its column on the tracker ("saved", "preparing",
 //                      "submitted"), or null if it isn't on it
@@ -1465,7 +1554,64 @@ function ApplyChecklist(props) {
 // needed here because React's rules check that a ref is never read while
 // the page is being drawn, and keeping it separate from the other props
 // makes that clear.
-function OpportunityDialog({ opportunity, ref, saved, toggleSave, applyStep, onApply, onConfirmApplied, onNotYet, onHide, idPrefix, isGuest, askedToSignUp, trackerNotes, trackerStage, onAddToPrep }) {
+// Give employer postings a clear source on the cards and in the dialog.
+function OpportunitySource({ opportunity }) {
+  if (opportunity.employerPosted) {
+    return <>Posted by {opportunity.organization}{opportunity.verifiedEmployer && " · Verified employer"}</>;
+  }
+  return <>{opportunity.organization} · via <SourceName source={opportunity.source} /></>;
+}
+
+function ListingReport({ jobId, account }) {
+  const id = useId();
+  const summary = useRef(null);
+  const [sending, setSending] = useState(false);
+  const [sent, setSent] = useState(false);
+  const [error, setError] = useState("");
+
+  async function send(event) {
+    event.preventDefault();
+    if (sending) return;
+    const fields = new FormData(event.currentTarget);
+    setSending(true);
+    setError("");
+    try {
+      await reportListing(jobId, fields.get("reason"), fields.get("details"), account);
+      // Keep keyboard focus somewhere visible after replacing the form.
+      summary.current?.focus();
+      setSent(true);
+    } catch (failure) {
+      setError(failure.message);
+    } finally {
+      setSending(false);
+    }
+  }
+
+  return (
+    <details className="discovery-report">
+      <summary ref={summary}>Report listing</summary>
+      {sent ? (
+        <p className="discovery-dialog-text" role="status">Report sent to ScoutSearch for review.</p>
+      ) : (
+        <form className="discovery-report-form" onSubmit={send}>
+          <label htmlFor={id + "-reason"}>Reason</label>
+          <select id={id + "-reason"} name="reason" required defaultValue="">
+            <option value="">Choose a reason</option>
+            {reportReasons.map(([value, words]) => <option key={value} value={value}>{words}</option>)}
+          </select>
+          <label htmlFor={id + "-details"}>Details (optional)</label>
+          <textarea id={id + "-details"} name="details" rows={3} maxLength={1000} />
+          {error && <p role="alert">{error}</p>}
+          <button type="submit" className="discovery-outline-button" disabled={sending}>
+            {sending ? "Sending…" : "Send report"}
+          </button>
+        </form>
+      )}
+    </details>
+  );
+}
+
+export function OpportunityDialog({ opportunity, ref, saved, toggleSave, applyStep, onApply, onConfirmApplied, onNotYet, onHide, idPrefix, isGuest, askedToSignUp, readOnly, preview, previewActions, trackerNotes, trackerStage, onAddToPrep }) {
   // A unique id for the title, so the dialog can be named by it (WCAG). idPrefix keeps it unique
   // when the same job is in two tables (the main list and "Found on the web")
   const titleId = (idPrefix ?? "discovery-dialog-title-") + opportunity.id;
@@ -1474,6 +1620,21 @@ function OpportunityDialog({ opportunity, ref, saved, toggleSave, applyStep, onA
   const closed = isClosed(opportunity);
   // The Apply link, so the answer buttons can put the keyboard focus back on it
   const applyLinkRef = useRef(null);
+  const [publicCompany, setPublicCompany] = useState(null);
+  const companyRead = useRef(null);
+
+  function readCompanyOnOpen(event) {
+    if (preview || !opportunity.employerPosted || event.newState !== "open" || companyRead.current === opportunity.id) return;
+    const id = opportunity.id;
+    companyRead.current = id;
+    api("/jobs/" + encodeURIComponent(id) + "/company").then(({ company }) => {
+      if (companyRead.current === id) setPublicCompany({ id, company });
+    }).catch(() => {
+      if (companyRead.current === id) companyRead.current = null;
+    });
+  }
+  const company = publicCompany?.id === opportunity.id ? publicCompany.company : null;
+
 
   // "Yes, I sent it" or "Not yet": the focus goes to Apply first, because both
   // buttons disappear once one is pressed, and the focus would otherwise drop
@@ -1485,6 +1646,16 @@ function OpportunityDialog({ opportunity, ref, saved, toggleSave, applyStep, onA
   }
   // When it was posted (see postedOf above)
   const posted = postedOf(opportunity);
+  const reportAccount = preview ? null : loggedInId();
+
+  // Opening an external link still works if the request can't be sent.
+  function countApplyPress() {
+    if (opportunity.employerPosted) {
+      void api("/apply-presses", {
+        method: "POST", keepalive: true, body: JSON.stringify({ job_id: opportunity.id }),
+      }).catch(() => {});
+    }
+  }
 
   // Clicking the dark area around the pop-up closes it. The <dialog> has no
   // padding of its own, so a click whose target is the <dialog> itself (not
@@ -1503,6 +1674,7 @@ function OpportunityDialog({ opportunity, ref, saved, toggleSave, applyStep, onA
       className="discovery-dialog"
       aria-labelledby={titleId}
       onClick={closeIfOutside}
+      onToggle={readCompanyOnOpen}
     >
       {/* The top: the square logo, the title with who, where, and which site we
           found it on under it, then the kind of job as a small tag, and the X */}
@@ -1515,7 +1687,7 @@ function OpportunityDialog({ opportunity, ref, saved, toggleSave, applyStep, onA
             {opportunity.title}
           </h2>
           <p className="discovery-dialog-facts">
-            {opportunity.organization} · {opportunity.place} · via <SourceName source={opportunity.source} />
+            <OpportunitySource opportunity={opportunity} /> · {opportunity.place}
           </p>
           <p className="discovery-dialog-tags">
             {/* The same colored tag as the table (typeTagClass, further down) */}
@@ -1533,6 +1705,14 @@ function OpportunityDialog({ opportunity, ref, saved, toggleSave, applyStep, onA
 
       {/* The middle part scrolls if the details are longer than the screen */}
       <div className="discovery-dialog-body">
+        {(company?.description || company?.headquarters || company?.website_domain) && (
+          <section className="discovery-dialog-company">
+            <h3>About the employer</h3>
+            {company.description && <p>{company.description}</p>}
+            {company.headquarters && <p>Headquarters: {company.headquarters}</p>}
+            {company.website_domain && <p>Website: {company.website_domain}</p>}
+          </section>
+        )}
         {/* The quick facts, as labels and values (dl = description list).
             Real jobs often leave pay or a deadline out, so each one only shows
             when the job has it. "&&" means: only draw the part on the right if
@@ -1602,6 +1782,26 @@ function OpportunityDialog({ opportunity, ref, saved, toggleSave, applyStep, onA
           </>
         )}
 
+        {opportunity.listingDetails?.length > 0 && (
+          <>
+            <h3 className="discovery-dialog-heading">Listing details</h3>
+            <dl className="discovery-dialog-facts-grid">
+              {opportunity.listingDetails.map(([label, value]) => (
+                <div key={label}>
+                  <dt>{label}</dt>
+                  <dd>
+                    {Array.isArray(value) ? (
+                      <ul className="discovery-dialog-list">
+                        {value.map((line, index) => <li key={index + line}>{line}</li>)}
+                      </ul>
+                    ) : value}
+                  </dd>
+                </div>
+              ))}
+            </dl>
+          </>
+        )}
+
         {/* Only if the job lists what they're looking for, and there's no
             "Can I apply?" checklist above (that one already has every line).
             .map() makes one <li> per item, in order. Real posts sometimes say
@@ -1621,7 +1821,7 @@ function OpportunityDialog({ opportunity, ref, saved, toggleSave, applyStep, onA
         {/* Not interested in this company? Its jobs stop showing (you can show
             them again under "More filters"). It closes the pop-up first.
             Not for guests: the public list can't leave companies out */}
-        {!isGuest && (
+        {!isGuest && !preview && onHide && (
           <button
             type="button"
             className="discovery-hide-company"
@@ -1633,95 +1833,113 @@ function OpportunityDialog({ opportunity, ref, saved, toggleSave, applyStep, onA
             Hide jobs from {opportunity.organization}
           </button>
         )}
+        {reportAccount && (
+          <ListingReport key={reportAccount + opportunity.id} account={reportAccount} jobId={opportunity.id} />
+        )}
       </div>
 
       {/* The bottom: a note on the left, Save and Apply on the right.
           It stays put while the middle scrolls. */}
       <div className="discovery-dialog-bottom">
-        {/* The note, and after Apply, the question "Did you send your
-            application?" with Yes and Not yet. Opening the posting isn't the
-            same as applying, so the job only moves to Submitted if you say so.
-            Not yet keeps it in Saved, so it isn't lost. Saying nothing changes
-            nothing (it stays where it was on your tracker, or off it) */}
-        <div className="discovery-dialog-note">
-          {/* role="status" makes screen readers read the question, and then
-              where the job went, when they appear (WCAG). It's inside the
-              pop-up because while it's open, the page behind it is shut off,
-              and screen readers don't hear messages from there */}
-          <p className="discovery-dialog-message" role="status">
-            {/* A guest who pressed Save: how to save (SignUpNote). Guests are
-                never asked "Did you send it?", so the rest is for students */}
-            {isGuest && askedToSignUp ? (
-              <SignUpNote />
-            ) : applyStep === "applied" ? (
-              "Moved to Submitted on My applications."
-            ) : applyStep === "later" ? (
-              "Kept on My applications, so you won't lose it."
-            ) : applyStep === "asked" ? (
-              "Did you send your application on " + opportunity.organization + "'s site?"
-            ) : (
-              "You'll apply on " + opportunity.organization + "'s own site."
-            )}
-          </p>
-          {/* Only while it's asking. The words say what each answer means, so
-              they make sense on their own to screen readers and voice control (WCAG) */}
-          {applyStep === "asked" && (
-            <>
-              <button type="button" className="discovery-outline-button discovery-small-button" onClick={() => answer(onConfirmApplied)}>
-                Yes, I sent it
-              </button>
-              <button type="button" className="discovery-outline-button discovery-small-button" onClick={() => answer(onNotYet)}>
-                Not yet
-              </button>
-            </>
-          )}
-        </div>
-        <div className="discovery-actions">
-          {/* aria-label starts with the word you see ("Save" or "Saved"),
-              so voice control users can say what's on the button (WCAG).
-              For guests it isn't an on/off (no aria-pressed): it only shows
-              the sign-up note */}
-          <button
-            type="button"
-            className="discovery-outline-button"
-            aria-pressed={isGuest ? undefined : saved}
-            aria-label={(saved ? "Saved " : "Save ") + opportunity.title}
-            onClick={toggleSave}
-          >
-            <BookmarkIcon />
-            {saved ? "Saved" : "Save"}
-          </button>
-          {/* After the deadline, or once the posting is taken down, Apply turns
-              off and says why ("disabled" also stops it from being clicked or
-              reached with Tab).
-              Before it, Apply opens the original posting in a new tab, so students
-              apply on the real site. It's a link (<a>), not a button, because it
-              goes somewhere. target="_blank" opens a new tab; rel="noopener
-              noreferrer" stops that other site from controlling or seeing this tab.
-              aria-label warns that a new tab opens, and starts with the visible
-              word "Apply" so voice control still works (WCAG). */}
-          {closed ? (
-            <button type="button" className="discovery-solid-button" disabled>
-              Applications closed
-            </button>
-          ) : (
-            opportunity.applyUrl && (
-              <a
-                ref={applyLinkRef}
-                href={opportunity.applyUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="discovery-solid-button"
-                aria-label={"Apply to " + opportunity.title + " (opens in a new tab)"}
-                // the posting opens, and the pop-up asks if you applied (see above)
-                onClick={onApply}
-              >
-                Apply
-                <ArrowIcon />
-              </a>
-            )
-          )}
-        </div>
+        {preview ? <div className="discovery-actions">{previewActions}</div> : (
+          <>
+            {/* The note, and after Apply, the question "Did you send your
+                application?" with Yes and Not yet. Opening the posting isn't the
+                same as applying, so the job only moves to Submitted if you say so.
+                Not yet keeps it in Saved, so it isn't lost. Saying nothing changes
+                nothing (it stays where it was on your tracker, or off it) */}
+            <div className="discovery-dialog-note">
+              {/* role="status" makes screen readers read the question, and then
+                  where the job went, when they appear (WCAG). It's inside the
+                  pop-up because while it's open, the page behind it is shut off,
+                  and screen readers don't hear messages from there */}
+              <p className="discovery-dialog-message" role="status">
+                {/* A guest who pressed Save: how to save (SignUpNote). Guests are
+                    never asked "Did you send it?", so the rest is for students */}
+                {isGuest && askedToSignUp ? (
+                  <SignUpNote />
+                ) : applyStep === "applied" ? (
+                  "Moved to Submitted on My applications."
+                ) : applyStep === "later" ? (
+                  "Kept on My applications, so you won't lose it."
+                ) : applyStep === "asked" ? (
+                  "Did you send your application on " + opportunity.organization + "'s site?"
+                ) : (
+                  opportunity.employerPosted && !closed ? (
+                    "Apply on the employer’s site. Never pay to apply or share sensitive information."
+                  ) : closed ? "" : "You'll apply on " + opportunity.organization + "'s own site."
+                )}
+              </p>
+              {/* Only while it's asking. The words say what each answer means, so
+                  they make sense on their own to screen readers and voice control (WCAG) */}
+              {applyStep === "asked" && (
+                <>
+                  <button type="button" className="discovery-outline-button discovery-small-button" onClick={() => answer(onConfirmApplied)}>
+                    Yes, I sent it
+                  </button>
+                  <button type="button" className="discovery-outline-button discovery-small-button" onClick={() => answer(onNotYet)}>
+                    Not yet
+                  </button>
+                </>
+              )}
+            </div>
+            <div className="discovery-actions">
+              {/* aria-label starts with the word you see ("Save" or "Saved"),
+                  so voice control users can say what's on the button (WCAG).
+                  For guests it isn't an on/off (no aria-pressed): it only shows
+                  the sign-up note. Employers and admins don't get one (readOnly) */}
+              {!readOnly && (
+                <button
+                  type="button"
+                  className="discovery-outline-button"
+                  aria-pressed={isGuest ? undefined : saved}
+                  aria-label={(saved ? "Saved " : "Save ") + opportunity.title}
+                  onClick={toggleSave}
+                >
+                  <BookmarkIcon />
+                  {saved ? "Saved" : "Save"}
+                </button>
+              )}
+              {/* After the deadline, or once the posting is taken down, Apply turns
+                  off and says why ("disabled" also stops it from being clicked or
+                  reached with Tab). A paused job says it isn't taking applications
+                  right now instead (see isPaused near the top of this file).
+                  Before it, Apply opens the original posting in a new tab, so students
+                  apply on the real site. It's a link (<a>), not a button, because it
+                  goes somewhere. target="_blank" opens a new tab; rel="noopener
+                  noreferrer" stops that other site from controlling or seeing this tab.
+                  aria-label warns that a new tab opens, and starts with the visible
+                  word "Apply" so voice control still works (WCAG). */}
+              {closed ? (
+                <button type="button" className="discovery-solid-button" disabled>
+                  {isPaused(opportunity) ? "Not accepting applications right now" : "Applications closed"}
+                </button>
+              ) : (
+                opportunity.applyUrl && (
+                  <a
+                    ref={applyLinkRef}
+                    href={opportunity.applyUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="discovery-solid-button"
+                    aria-label={"Apply to " + opportunity.title + " (opens in a new tab)"}
+                    // the posting opens, and the pop-up asks if you applied (see above)
+                    onClick={() => {
+                      countApplyPress();
+                      onApply?.();
+                    }}
+                    onAuxClick={(event) => {
+                      if (event.button === 1) countApplyPress();
+                    }}
+                  >
+                    Apply
+                    <ArrowIcon />
+                  </a>
+                )
+              )}
+            </div>
+          </>
+        )}
       </div>
     </dialog>
   );
@@ -1937,7 +2155,7 @@ function OpportunityRow(props) {
               {opportunity.title}
             </button>
             <span className="discovery-role-org">
-              {opportunity.organization} · via <SourceName source={opportunity.source} />
+              <OpportunitySource opportunity={opportunity} />
             </span>
             {/* "Posted 3 days ago". <time> holds the exact time for computers */}
             {posted && (
@@ -1982,9 +2200,10 @@ function OpportunityRow(props) {
           )}
           {/* "Due soon" when it's within a week, and "Closed" once the deadline
               has gone by or the posting was taken down (see isClosed), even
-              with no deadline. Written out, not only a color (WCAG) */}
+              with no deadline ("Paused" for a paused one, see isPaused).
+              Written out, not only a color (WCAG) */}
           {!closed && isDueWithin(opportunity.deadline, 7) && <span className="discovery-due-tag">Due soon</span>}
-          {closed && <span className="discovery-due-tag discovery-closed-tag">Closed</span>}
+          {closed && <span className="discovery-due-tag discovery-closed-tag">{isPaused(opportunity) ? "Paused" : "Closed"}</span>}
         </span>
       </td>
 
@@ -1995,17 +2214,20 @@ function OpportunityRow(props) {
               aria-label says which opportunity, because every row has a
               Save button. It starts with the visible word ("Save" or
               "Saved") so voice control still works (WCAG). For guests it
-              isn't an on/off (no aria-pressed): it shows the sign-up note */}
-          <button
-            type="button"
-            className="discovery-outline-button discovery-small-button"
-            aria-pressed={isGuest ? undefined : saved}
-            aria-label={(saved ? "Saved " : "Save ") + opportunity.title}
-            onClick={toggleSave}
-          >
-            <BookmarkIcon />
-            {saved ? "Saved" : "Save"}
-          </button>
+              isn't an on/off (no aria-pressed): it shows the sign-up note.
+              Employers and admins don't get one (props.readOnly, see "Guests") */}
+          {!props.readOnly && (
+            <button
+              type="button"
+              className="discovery-outline-button discovery-small-button"
+              aria-pressed={isGuest ? undefined : saved}
+              aria-label={(saved ? "Saved " : "Save ") + opportunity.title}
+              onClick={toggleSave}
+            >
+              <BookmarkIcon />
+              {saved ? "Saved" : "Save"}
+            </button>
+          )}
 
           {/* Opens this row's pop-up. showModal() is the <dialog>'s own
               "open as a pop-up" command (WCAG: see OpportunityDialog above) */}
@@ -2051,6 +2273,7 @@ function OpportunityRow(props) {
           idPrefix={props.idPrefix}
           isGuest={isGuest}
           askedToSignUp={askedToSignUp}
+          readOnly={props.readOnly}
           trackerNotes={trackerNotes}
           trackerStage={trackerStage}
           // not for guests (no tracker), the same as Save and Apply. A guest
@@ -2069,6 +2292,7 @@ function OpportunityRow(props) {
 // pop-up), the company, the kind of job and how well it fits you, then three
 // facts (what it costs or pays, when to apply by, and where), then Save and View.
 // props.opportunity is the job, props.isGuest is true when nobody is logged in,
+// props.readOnly is true for an employer or admin (no Save, see "Guests" near the top),
 // props.onHide is "Hide jobs from ..." in its pop-up, and props.idPrefix starts
 // the id of its pop-up's title. The same job can be in the table, the shelf, and
 // a group at once, and an id must never be on a page twice (aria-labelledby has
@@ -2121,7 +2345,7 @@ function OpportunityCard(props) {
             </button>
           </h3>
           <span className="discovery-role-org">
-            {opportunity.organization} · via <SourceName source={opportunity.source} />
+            <OpportunitySource opportunity={opportunity} />
           </span>
           {/* The kind of job (the same colored tag as the table) and how well it fits you */}
           <span className="discovery-card-tags">
@@ -2149,9 +2373,10 @@ function OpportunityCard(props) {
               "No deadline listed"
             )}
             {/* "Due soon" within a week, "Closed" once you can't apply anymore
-                (the same as the table). Written out, not only a color (WCAG) */}
+                ("Paused" for a paused one: the same as the table). Written out,
+                not only a color (WCAG) */}
             {!closed && isDueWithin(opportunity.deadline, 7) && <span className="discovery-due-tag">Due soon</span>}
-            {closed && <span className="discovery-due-tag discovery-closed-tag">Closed</span>}
+            {closed && <span className="discovery-due-tag discovery-closed-tag">{isPaused(opportunity) ? "Paused" : "Closed"}</span>}
           </span>
         </dd>
         <dt>Where</dt>
@@ -2161,18 +2386,21 @@ function OpportunityCard(props) {
       {/* Save and View, the same buttons as a row of the table: aria-label says
           which job (every card has them), starting with the word you see, so
           voice control still works (WCAG). For guests Save isn't an on/off (no
-          aria-pressed): it shows the sign-up note */}
+          aria-pressed): it shows the sign-up note. Employers and admins don't
+          get Save at all (props.readOnly, see "Guests" near the top) */}
       <span className="discovery-actions">
-        <button
-          type="button"
-          className="discovery-outline-button discovery-small-button"
-          aria-pressed={isGuest ? undefined : saved}
-          aria-label={(saved ? "Saved " : "Save ") + opportunity.title}
-          onClick={toggleSave}
-        >
-          <BookmarkIcon />
-          {saved ? "Saved" : "Save"}
-        </button>
+        {!props.readOnly && (
+          <button
+            type="button"
+            className="discovery-outline-button discovery-small-button"
+            aria-pressed={isGuest ? undefined : saved}
+            aria-label={(saved ? "Saved " : "Save ") + opportunity.title}
+            onClick={toggleSave}
+          >
+            <BookmarkIcon />
+            {saved ? "Saved" : "Save"}
+          </button>
+        )}
         <button
           type="button"
           className="discovery-solid-button discovery-small-button"
@@ -2212,6 +2440,7 @@ function OpportunityCard(props) {
         idPrefix={props.idPrefix}
         isGuest={isGuest}
         askedToSignUp={askedToSignUp}
+        readOnly={props.readOnly}
         trackerNotes={trackerNotes}
         trackerStage={trackerStage}
         onAddToPrep={isGuest ? undefined : addStepToPrepList}
@@ -2341,7 +2570,8 @@ function ResultsSection(props) {
 // the page on its way after Previous or Next (0 when there isn't one), and
 // props.goToPage(n) asks for page n. props.pageProblem says why a page
 // couldn't be loaded ("" when it could). props.isGuest is true when nobody is
-// logged in (each row then works the guest way, see OpportunityRow)
+// logged in (each row then works the guest way, see OpportunityRow), and
+// props.readOnly is true for an employer or admin (rows without Save, see "Guests")
 function ResultsBody(props) {
   // If getting them failed, say so in place of the table, with "Try again".
   // role="status" reads it out when it appears (WCAG).
@@ -2473,6 +2703,7 @@ function ResultsBody(props) {
                   onOpened={props.onOpened}
                   onHide={props.onHide}
                   isGuest={props.isGuest}
+                  readOnly={props.readOnly}
                 />
               ))}
             </tbody>
@@ -2549,6 +2780,7 @@ function seeAllWords(kind, total) {
 //             filters, Sort, and "Show only these" (see DiscoveryPage)
 //   tries     goes up after Refresh or "Try again": the groups load again too
 //   isGuest   true when nobody is logged in (the cards then work the guest way)
+//   readOnly  true for an employer or admin: cards without Save (see "Guests" near the top)
 //   hidden, onHide   the hidden companies, and "Hide jobs from ..." in a card's pop-up
 //   onSeeAll  what "See all" runs, with the group's tab (it switches to the table)
 //   onRetry   "try again" when a group couldn't load (the groups load again)
@@ -2689,6 +2921,7 @@ function KindGroups(props) {
                       key={opportunity.id}
                       opportunity={opportunity}
                       isGuest={props.isGuest}
+                      readOnly={props.readOnly}
                       // "Hide jobs from ...": the card is gone, so the keyboard
                       // focus goes to its group's heading instead of dropping to
                       // the top of the page (WCAG)
@@ -3134,13 +3367,48 @@ function wait(ms) {
   return new Promise((done) => setTimeout(done, ms));
 }
 
+// Syncs the Application tracker with your account when the page opens
+// (useTrackerSync in data/tracker.js). It draws nothing. It's its own little
+// piece so DiscoveryPage can leave it out: a hook can't be skipped with an "if",
+// but a piece of the page can. Only students get it (see DiscoveryPage): guests
+// have no tracker, and employers and admins don't use one, so their browser
+// never asks the tracker's server route (/api/applications) from here
+function TrackerSync() {
+  useTrackerSync();
+  return null;
+}
+
 // DiscoveryPage is the whole page. It puts the pieces above together, and it
 // remembers the search, the tab, the sort, and the filters, so everything stays in sync.
 // (Discovery, at the bottom of this file, starts a fresh one for each account)
 function DiscoveryPage() {
   // Who's logged in, or null for a guest (see "Guests" near the top of this file)
   const loggedInAccount = useLoggedInId();
-  const isGuest = !loggedInAccount;
+  // What kind of account that is: "student", "employer", "admin", or null while
+  // we don't know yet (data/my-account.js). This browser remembers each account's
+  // role from last time, so it's almost always known right away, before the
+  // server (which can take a minute to wake up) answers. So students aren't
+  // slowed down: a remembered "student" starts loading at once.
+  // The rare case: logged in, the server hasn't answered yet, and this browser
+  // doesn't remember the role (a new browser, or storage turned off). Then the
+  // page waits for the answer (waitingForRole below) instead of guessing:
+  // guessing "student" would ask for an employer's /for-me list, and guessing
+  // "employer" would show a student the wrong page for a moment.
+  // If the server can't be reached at all and the role isn't remembered, it
+  // counts as a student, like the top bar does (NavBar.jsx): most accounts are
+  // students, and the backend checks every request anyway
+  const myAccount = useMyAccount();
+  const role = !loggedInAccount ? null : (myAccount.role ?? (myAccount.state === "loading" ? null : "student"));
+  // true while a logged-in account's role isn't known yet (see above): only
+  // "Loading..." shows, and nothing loads, until it is
+  const waitingForRole = Boolean(loggedInAccount) && role === null;
+  // "employer" or "admin" when one of them is browsing, or null. They see
+  // Opportunities read-only, the way a guest does (see "Guests" near the top)
+  const browsingAs = role === "employer" || role === "admin" ? role : null;
+  // true for a guest (nobody logged in), and for an employer or admin
+  // (browsingAs): both get the public list and the guest version of each part.
+  // The few places where they differ check loggedInAccount or browsingAs
+  const isGuest = !loggedInAccount || browsingAs !== null;
   // When your last visit to Opportunities was (as text), or null on a first
   // visit or for guests (see data/last-visit.js). Worked out once, when the
   // page opens, so it doesn't change while you're here
@@ -3159,6 +3427,8 @@ function DiscoveryPage() {
   // searchParams.get("job") gives "abc". setSearchParams changes it.
   // (Up here because "?level=" is read when the page opens, below)
   const [searchParams, setSearchParams] = useSearchParams();
+  // A direct listing link already tells a guest what they came to read.
+  const [arrivedFromListing] = useState(() => Boolean(searchParams.get("job")));
   // What's typed in the search bar. Starts empty.
   const [search, setSearch] = useState("");
   // Which tab is picked. Starts on "All".
@@ -3174,7 +3444,7 @@ function DiscoveryPage() {
   const [hidden, setHidden] = useState(() => loadHidden());
 
   // Your profile's major ("" if none, or undecided)
-  const profile = useMyProfile();
+  const profile = useMyProfile(role === "student");
   const major = profile.data.major === undecided ? "" : profile.data.major.trim();
   // true for a high schooler: you picked "high school" yourself (on My info, in
   // the welcome guide, or in "Where are you in school?"). They get their own
@@ -3184,8 +3454,10 @@ function DiscoveryPage() {
   const isUndecided = profile.data.major === undecided;
   // "For your major" starts on for a college student with a major. For a high
   // schooler it's "For your field", a field they're only thinking about, so it
-  // starts off: they're exploring, and it would hide most of what's open to them
-  const forMajor = major !== "" && (majorChoice ?? !highSchooler);
+  // starts off: they're exploring, and it would hide most of what's open to them.
+  // Never for guests, employers, or admins (!isGuest): the public list can't
+  // filter by major, and an employer's account can still hold an old student profile
+  const forMajor = !isGuest && major !== "" && (majorChoice ?? !highSchooler);
   // "Add ... from related fields" (a "Want more?" button) turns this on: "For
   // your major" then also shows the fields next to it. Turning "For your
   // major" off turns this off too
@@ -3221,10 +3493,12 @@ function DiscoveryPage() {
   // you can see count: high schoolers get their own four (see FilterBar) instead
   // of Posted, Deadline, Paid only, and the experience box, and college students
   // don't get those four. Without this, someone who ticked "Paid only" and then
-  // said "High school" would keep sending it, with no box left to untick it
+  // said "High school" would keep sending it, with no box left to untick it.
+  // Employers and admins start on "Anyone" (every level), never on a level from
+  // an old student profile their account may still hold
   const shownFilters = {
     ...filters,
-    level: levelChoice ?? profileLevel,
+    level: levelChoice ?? (browsingAs ? "" : profileLevel),
     ...(highSchooler
       ? { posted: "", paidOnly: false, hideExperience: false, deadline: filters.deadline === "soon" ? "soon" : "" }
       : { freeOrPaid: false, nearMe: false, myGrade: false }),
@@ -3238,10 +3512,18 @@ function DiscoveryPage() {
   //               or LevelPrompt). A guess from your school's name doesn't count
   //   a guest     a link that says which ("?level=high-school", like the About
   //               page's or a counselor's), or the buttons in LevelPrompt
-  // Once it's known, "Who it's for" can still show "Anyone"
-  const levelPicked = isGuest
-    ? levelChoice !== null
-    : profile.data.level === "high-school" || profile.data.level === "college";
+  //   an employer or admin   never asked (they aren't in school): they see every
+  //               level at once, and can still use "Who it's for" as a filter
+  // Once it's known, "Who it's for" can still show "Anyone".
+  // While we don't know yet what kind of account this is (waitingForRole above),
+  // nothing loads either
+  const levelPicked = waitingForRole
+    ? false
+    : browsingAs
+      ? true
+      : isGuest
+        ? levelChoice !== null || arrivedFromListing
+        : profile.data.level === "high-school" || profile.data.level === "college";
   // A guest's pick: that list, and the address says so (?level=...), so Back and
   // reloading keep it without saving anything. replace: true changes the
   // address in place instead of adding a step to the Back button
@@ -3574,7 +3856,9 @@ function DiscoveryPage() {
   // replace: true swaps the address instead of adding a new one, so the
   // browser's Back button still goes back to the page you came from.
   function clearOpenJob() {
-    setSearchParams({}, { replace: true });
+    const next = new URLSearchParams(searchParams);
+    next.delete("job");
+    setSearchParams(next, { replace: true });
   }
 
   // If the linked job isn't in the list (it's further down, or a filter hides
@@ -3611,9 +3895,8 @@ function DiscoveryPage() {
   // (trackerJob), so it matches what the Application tracker page shows.
   // useTrackerItems redraws the page whenever the list changes (a Save, or
   // your account's list arriving), so the number is always up to date.
-  // useTrackerSync syncs with your account when the page opens
+  // TrackerSync (drawn below, students only) syncs with your account when the page opens
   const trackerItems = useTrackerItems();
-  useTrackerSync();
   const trackerCount = trackerItems.filter((item) => trackerJob(item)).length;
 
   // The table of opportunities. It's made here once, because it shows in two
@@ -3637,15 +3920,20 @@ function DiscoveryPage() {
       onOpened={clearOpenJob}
       onHide={hideCompany}
       isGuest={isGuest}
+      readOnly={browsingAs !== null}
     />
   );
 
   return (
     <>
       <title>Opportunities | ScoutSearch</title>
+      {/* Syncs your Application tracker (see TrackerSync): students only, and
+          not before we know it's a student (waitingForRole) */}
+      {!isGuest && !waitingForRole && <TrackerSync />}
       {/* Guests get the simple bar with Log in and Sign up (GuestBar);
-          logged-in students get the site's NavBar */}
-      {isGuest ? <GuestBar /> : <NavBar />}
+          every logged-in account gets the site's NavBar (employers and admins
+          already have an account, so no Sign up for them) */}
+      {!loggedInAccount ? <GuestBar /> : <NavBar />}
       {/* One column, like a dashboard: the title and search, the summary
           boxes, the tabs and Sort, the filters, then the table.
           The parts that need an account are left out for guests (see "Guests"
@@ -3658,11 +3946,21 @@ function DiscoveryPage() {
           setSearch={setSearch}
           forHighSchool={(isGuest ? shownFilters.level : profileLevel) === "high-school"}
           isGuest={isGuest}
+          browsingAs={browsingAs}
           showSearch={levelPicked}
         />
         {/* "Where are you in school?": until it's known, nothing below shows or
-            loads (see levelPicked and LevelPrompt) */}
-        <LevelPrompt profile={profile} isGuest={isGuest} picked={levelPicked} onGuestPick={pickGuestLevel} />
+            loads (see levelPicked and LevelPrompt).
+            While we don't know yet what kind of account this is (waitingForRole),
+            only "Loading..." shows instead: the question is only for students.
+            (It uses LevelPrompt's message style, so it needs no new styles) */}
+        {waitingForRole ? (
+          <p className="discovery-level-message" role="status">
+            Loading...
+          </p>
+        ) : (
+          <LevelPrompt profile={profile} isGuest={isGuest} picked={levelPicked} onGuestPick={pickGuestLevel} />
+        )}
         {levelPicked && (
           <>
             {/* "3 new matches since your last visit", with "Show only these" (see NewMatches) */}
@@ -3670,10 +3968,11 @@ function DiscoveryPage() {
               <NewMatches count={newCount} since={since} onlyNew={onlyNew} setOnlyNew={chooseOnlyNew} keepShowing={usedOnlyNew} />
             )}
             {/* "Picked for you": 3 cards picked from your profile. Guests only see
-                it on the high school list, as a link to sign up (see PickedForYou) */}
+                it on the high school list, as a link to sign up (see PickedForYou).
+                Employers and admins never see it (!browsingAs): no sign-up link for them */}
             <PickedForYou
               isGuest={isGuest}
-              forGuests={isGuest && shownFilters.level === "high-school"}
+              forGuests={isGuest && !browsingAs && shownFilters.level === "high-school"}
               level={profile.data.level}
               hasMajor={major !== ""}
               skillCount={profile.data.skills.length}
@@ -3767,6 +4066,7 @@ function DiscoveryPage() {
                 queries={groupQueries}
                 tries={tries}
                 isGuest={isGuest}
+                readOnly={browsingAs !== null}
                 hidden={hidden}
                 onHide={hideCompany}
                 onSeeAll={seeAll}

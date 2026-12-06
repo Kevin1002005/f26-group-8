@@ -4,7 +4,7 @@
 // run them:   cd backend  &&  npm test
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { fitFor, mentions, studentFrom, type FitJob } from './fit.js';
+import { checklistFor, fitFor, mentions, studentFrom, type FitJob } from './fit.js';
 
 // a made-up job. text is all of its words, in lower case, like jobs.ts makes it
 const job = (title: string, more: Partial<FitJob> & { text?: string } = {}) => {
@@ -13,6 +13,24 @@ const job = (title: string, more: Partial<FitJob> & { text?: string } = {}) => {
   return { fields, text: (text ?? title).toLowerCase() };
 };
 const score = (j: ReturnType<typeof job>, student: ReturnType<typeof studentFrom>) => fitFor(j.fields, j.text, student, (w) => mentions(j.text, w));
+
+test('Can I apply shows employer grade boxes and minimum age alongside the imported text rules', () => {
+  const student = studentFrom({ level: 'high-school', classYear: '11th grade' }, null);
+  const j = job('Summer Research', { level: 'high-school' });
+  const checks = checklistFor({
+    ...j.fields,
+    requirements: ['Students in 12th grade helped design the project'],
+    eligible_years: ['grade-11', 'first-year'],
+    min_age: 13,
+  }, student, () => false);
+  assert.deepEqual(checks.filter((item) => item.kind === 'grade').map(({ text, status }) => ({ text, status })),
+    [{ text: 'For 11th grade', status: 'have' }]);
+  assert.ok(checks.some((item) => item.kind === 'age' && item.text === 'For ages 13 and up' && item.status === 'check'));
+
+  const imported = checklistFor({ ...j.fields, description: 'For 12th graders, ages 18 and over.' }, student, () => false);
+  assert.ok(imported.some((item) => item.kind === 'grade' && item.status === 'missing'));
+  assert.ok(imported.some((item) => item.kind === 'age' && item.text === 'For ages 18 and up'));
+});
 
 test('a college student\'s score is the same as before (pinned)', () => {
   const student = studentFrom({ level: 'college', major: 'Computer Science', skills: ['Python', 'SQL'], lookingFor: { kinds: ['Internship'] } }, null);

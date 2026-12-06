@@ -9,6 +9,9 @@
 //   Shown to students:        company name, the website's name (like "bakery.com"),
 //                             About, and headquarters, next to the "Verified employer" badge
 //   Only ScoutSearch sees:    industry, company size, contact name, business email, phone
+// The four boxes shown to students lock once the organization is verified: they're
+// what our team checked, so only the team changes them after that (the server
+// refuses with 409, LOCKED_ONCE_VERIFIED in backend/src/employer.ts).
 //
 // How to use it:
 //   const answer = await loadCompany();     { company, status, note } (throws an Error if it can't)
@@ -19,9 +22,9 @@
 import { api } from '../api.js';
 // loggedInId says whose account it is (login-status.js)
 import { loggedInId } from '../login-status.js';
-// Everything legal.js exports, as one object. The team's contact email will be
-// added there (see teamEmail below), and reading it this way can't break the
-// site before it's added
+// Everything legal.js exports, as one object. The team's contact email is in
+// there (see teamEmail below), and reading it this way can't break the site if
+// it's ever moved or renamed
 import * as legalFacts from './legal.js';
 
 // ---------- The boxes ----------
@@ -99,7 +102,8 @@ export async function loadCompany(account = loggedInId()) {
 // from api(): error.message can be shown on the page, and error.body.field says
 // which box the server didn't accept ('website', 'business_email', ...).
 // error.status: 400 a box is wrong, 403 the account can't make changes right now,
-// 409 the name or website can't change after verification
+// 409 a locked box (name, website, About, or headquarters) can't change after
+// verification (error.body.field says which), or the account just changed
 export async function saveCompany(fields, account = loggedInId()) {
     const body = {};
     for (const name of Object.keys(emptyCompany)) {
@@ -137,8 +141,8 @@ export function websiteName(website) {
 // ---------- The team's contact email ----------
 
 // The ScoutSearch team's contact email: the employer pages show it so a company
-// can reach a person (to ask why it wasn't verified, or to change its name).
-// It will live in legal.js as teamEmail (empty "" until Kevin picks the inbox).
+// can reach a person (to ask why it wasn't verified, or to change a locked box).
+// It lives in legal.js as legal.teamEmail (empty "" until Kevin picks the inbox).
 // While it's empty or missing, the pages show no email at all.
 // { ...legalFacts } copies legal.js's exports into a plain object, so asking for
 // one that isn't there yet just gives undefined

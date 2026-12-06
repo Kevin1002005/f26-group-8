@@ -130,7 +130,7 @@ function StoragePolicy() {
   return (
     <LegalPage
       title="Cookie Policy"
-      intro="ScoutSearch doesn't use cookies, analytics, or ads. This page lists the few things it saves in your browser so it works, and how to remove them."
+      intro="ScoutSearch doesn't use cookies or ads. This page lists what it saves in your browser so it works, and how to remove it."
       sections={sections}
     />
   );

@@ -5,7 +5,7 @@
 // and the Feed, Network, Messages, and public profiles taken out 2026-11-22; employer accounts
 // added 2026-12-05, from the employer-portal plan: what they give us, who sees it, and that
 // employers still see nothing about students):
-// no analytics, no ads, no trackers, no cookies. The facts it's built from (who runs
+// weekly Apply press totals, no ads, no trackers, no cookies. The facts it's built from (who runs
 // the site, the contact email, the services we use) are in data/legal.js; anything
 // not decided yet shows as a highlighted [To fill in: ...].
 // IMPORTANT: if the site starts collecting something new, or uses a new service,
@@ -66,8 +66,10 @@ const sections = [
           running and safe.
         </p>
         <p>
-          We don't use analytics tools, advertising, tracking pixels, or session recording, and we don't
-          collect your precise location.
+          We count how many times the Apply button is pressed on each employer listing in a week,
+          starting Monday in Boston time. The count stores the listing, the week, and the total.
+          It can include repeat presses and tells us nothing about who applied. We don't use
+          advertising, tracking pixels, or session recording, and we don't collect your precise location.
         </p>
         <h3>What's saved in your browser</h3>
         <p>
@@ -164,6 +166,8 @@ const sections = [
           <strong>Nothing you save is shown to other people, and employers never learn who you are from
           us.</strong> Other people on ScoutSearch, employers included, can't see your profile, your tracker, or
           your resumes. We never tell an employer which students looked at, saved, or applied to their listings.
+          Employers can see their weekly Apply button press totals. We show "fewer than 5" for totals below five.
+          Presses on a listing by its own employer are excluded when they're logged in.
           When you apply, you do it on the employer's own site or form, and only what you send there reaches
           them. We'd only share information if the law requires it, for example a valid court order.
         </p>
@@ -171,7 +175,7 @@ const sections = [
         <h3>Employer accounts</h3>
         <ul>
           <li><strong>Our reviewers</strong> (people on the ScoutSearch team) see everything in an employer account, including the email address it logs in with, so they can check that the organization is real.</li>
-          <li><strong>Students and the public</strong> see your approved listings and, from your company profile, only: your organization's name, that it's verified, your website's address (like bakery.com), the description, and the headquarters.</li>
+          <li><strong>Students and the public</strong> see your approved listings and, from your company profile, your organization's name and that it's verified, your website domain, description, and headquarters.</li>
           <li><strong>Never shown publicly:</strong> the contact name, business email, phone number, and the email address your account logs in with.</li>
         </ul>
         <p>
@@ -203,9 +207,12 @@ const sections = [
       <ul>
         <li>Your account, profile, tracker, and resumes: until you delete them or your account. Deleting your account removes all of them from our database right away.</li>
         {/* (2026-12-05) employer accounts. The review record is the admin_actions table:
-            its account link is cleared on delete, but the name and note stay */}
+            its account link is cleared on delete, but the name and note stay. For a turned-down
+            or suspended account only, the employer's login email stays too
+            (admin_actions.employer_email, added after the security review so an account that
+            deletes itself and signs up again can be recognized) */}
         <li>An employer account's company profile and listings: until the account is deleted. Deleting it removes the company profile and every listing it posted, right away.</li>
-        <li>Our reviewers' records: when a reviewer checks an employer or a listing, we keep what they decided, when, and any note, with the organization's or listing's name. These stay after an account is deleted (no longer linked to it), so we can show who decided what. They never include contact details, and we'll delete them if you ask (see "Contact us").</li>
+        <li>Our reviewers' records: when a reviewer checks an employer or a listing, we keep what they decided, when, and any note, with the organization's or listing's name. When we turn down or suspend an employer account, that record also keeps the email address the account logs in with. These stay after an account is deleted (no longer linked to it), so we can show who decided what, and so an organization we stopped for breaking our rules can't simply sign up again. Ask us to delete them (see "Contact us") and we will, unless we need them to keep students safe (for example, for an account we suspended).</li>
         <li>Hosting logs: for as long as each hosting company keeps them (see their privacy policies above).</li>
         <li>What's saved in your browser: until you log out, delete your account, or clear this site's data (the <Link to="/cookie-policy">Cookie Policy</Link> says which is which).</li>
       </ul>
@@ -263,9 +270,9 @@ const sections = [
       <>
         <p>You can do most of this yourself, right away, on the <Link to="/settings#privacy">Settings page (Privacy &amp; data)</Link>:</p>
         <ul>
-          <li><strong>See and take your information:</strong> "Download my data" gives you a file with everything saved with your account (for an employer account, that includes the company profile).</li>
+          <li><strong>See and take your information:</strong> "Download my data" gives you a file with everything saved with your account (for an employer account, that includes the company profile and listings). It also includes any reports you filed.</li>
           <li><strong>Delete it:</strong> "Delete my account" deletes your account, profile, tracker, and resumes (for an employer account: the company profile and its listings too).</li>
-          <li><strong>Correct it:</strong> change your profile (on My info), resumes, and tracker any time. To change your account's email, contact us. Employers can change their company profile, except that once we've verified an organization, only we can change its name, website, and description: contact us.</li>
+          <li><strong>Correct it:</strong> change your profile (on My info), resumes, and tracker any time. To change your account's email, contact us. Employers can change their company profile, except that once we've verified an organization, only we can change its name, website, description, and headquarters: contact us.</li>
         </ul>
         <p>
           For anything else (for example, if you can't log in, you object to how we use your information, or

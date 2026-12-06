@@ -143,14 +143,15 @@ const sections = [
         <h3>Your listings are public</h3>
         <p>
           Once we approve a listing, anyone can see it on ScoutSearch, with or without an account, along with
-          your organization's name, website, description, and headquarters. You keep the rights to what you
+          your organization's name and verified status, website domain, description, and headquarters. You keep the rights to what you
           post. You let us show it on ScoutSearch, and send its words to an AI service (Google's Gemini) to tag
           which majors and skills it fits, the same way we tag the listings we collect from other sites.
         </p>
         <p>
           We never share students' information with you: you can't see their profiles, resumes, or trackers,
           and we never tell you which students looked at, saved, or applied to your listings. You only hear from
-          a student who applies through your link. ScoutSearch is new, so we can't promise how many will apply.
+          a student who applies through your link. The Applicants page shows weekly Apply button presses
+          for your listings and displays "fewer than 5" for totals below five. A press does not confirm an application.
         </p>
         <Review>
           the rules for employers and listings, the permission employers give us to show and tag their

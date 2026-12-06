@@ -48,8 +48,7 @@ import { supabase } from '../supabase.js';
 
 // The page each role "lives" on. /home (App.jsx), Log in, and the login guard
 // (when you open a page that isn't for your kind of account) send you here.
-// (The admin page, /admin, is added with the admin package. Until then an
-// admin lands on "Page not found" there)
+// (The admin page at /admin is pages/admin/AdminReview.jsx)
 export function homePageFor(role) {
     if (role === 'employer') return '/employer';
     if (role === 'admin') return '/admin';

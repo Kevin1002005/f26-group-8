@@ -3,7 +3,7 @@
 // you are (data/my-account.js):
 //   students:   Opportunities, My applications, Resume, and My info
 //   employers:  My company (the employer pages) and Opportunities
-//   admins:     Opportunities (the admin page's link comes with that page)
+//   admins:     Review (the admin page, /admin) and Opportunities
 // It started out as part of the Feed page, which is why its class names still
 // start with "feed-" (the Feed was taken out in 2026-11). The styles are in
 // index.css, under "Top bar (NavBar)" and "Top bar: employer and admin links".
@@ -59,6 +59,9 @@ function NavBar() {
         {/* Employers: their own pages (/employer), first, because that's their
             home. NavLink marks it as the current page on every /employer page */}
         {role === "employer" && <NavLink to="/employer">My company</NavLink>}
+        {/* Admins: the admin page (/admin), where the team checks employers.
+            First too, because it's their home */}
+        {role === "admin" && <NavLink to="/admin">Review</NavLink>}
         {/* The Discovery page: internships, co-ops, and jobs. Every kind of
             account has it (employers and admins see what students see).
             "Opportunities" is too long for the phone top bar, so phones show
@@ -83,7 +86,6 @@ function NavBar() {
             <NavLink to="/my-info">My info</NavLink>
           </>
         )}
-        {/* (Admins: the "Review" link to /admin is added with the admin page) */}
         {/* Switches Light / Dark / System. On phones this row moves under the
             logo, so it's still in the top bar, never hidden */}
         <ThemeToggle />

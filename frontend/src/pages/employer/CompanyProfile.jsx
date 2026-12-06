@@ -5,8 +5,10 @@
 //   "Shown to students"           name, website (only its name, like bakery.com),
 //                                 About, and headquarters
 //   "Only ScoutSearch sees this"  industry, company size, your name, business email, phone
-// Once the organization is verified, its name and website are locked (the
-// server refuses changes; our team can change them). While the account is
+// Once the organization is verified, its name, website, About, and headquarters
+// are locked: they're what our team checked, and students see them next to
+// "Verified employer". The server refuses changes to them (409, LOCKED_ONCE_VERIFIED
+// in backend/src/employer.ts); our team can change them. While the account is
 // paused by our team, the whole page is read-only.
 // It's saved to the account (GET and PUT /api/employer/company, through
 // data/employer-company.js). It sits inside EmployerLayout.jsx, which draws the
@@ -14,8 +16,11 @@
 // The styles for this page are in index.css, under "Employer pages: company profile".
 
 // useState remembers the boxes and messages. useEffect loads the profile when
-// the page opens. useRef keeps the form, so the code can focus a box
+// the page opens. useRef keeps the form and the title, so the code can focus them
 import { useEffect, useRef, useState } from 'react';
+// useOutletContext reads what the frame around this page (EmployerLayout.jsx)
+// hands it: which banner sentences the <h1> points at
+import { useOutletContext } from 'react-router';
 // Loading and saving the company profile, the size choices, the most letters
 // per box, and the team's contact email (data/employer-company.js)
 import {
@@ -37,7 +42,8 @@ import { loggedInId } from '../../login-status.js';
 //   who      'students' (shown to students) or 'us' (only ScoutSearch sees it)
 //   group    which part of the form it's in (see groups below)
 //   kind     'textarea' (several lines), 'select' (a list to pick from), or a normal box
-//   locks    true if it can't change once the organization is verified
+//   locks    true if it can't change once the organization is verified (the
+//            same boxes as LOCKED_ONCE_VERIFIED in backend/src/employer.ts)
 const fields = [
     {
         name: 'company_name', label: 'Organization name', who: 'students', group: 'organization',
@@ -51,11 +57,12 @@ const fields = [
     },
     {
         name: 'description', label: 'About', who: 'students', group: 'organization', kind: 'textarea',
+        locks: true,
         hint: 'A few sentences about what your organization does.',
     },
     {
         name: 'headquarters', label: 'Headquarters', who: 'students', group: 'organization',
-        autoComplete: 'address-level2',
+        locks: true, autoComplete: 'address-level2',
         hint: 'City and state, like Boston, MA.',
     },
     {
@@ -81,6 +88,9 @@ const fields = [
         hint: 'In case our team needs to call you.',
     },
 ];
+
+// The names of the boxes that lock once verified: company_name, website, description, headquarters
+const lockedNames = fields.filter((field) => field.locks).map((field) => field.name);
 
 // The two parts of the form, each a <fieldset> with a title (<legend>)
 const groups = [
@@ -133,6 +143,11 @@ function findProblems(values, form) {
 // ---------- The whole page ----------
 function CompanyProfile() {
     const account = useMyAccount();
+    // From the frame (EmployerLayout.jsx): the banner sentences the <h1> points
+    // at when the account isn't verified or is paused (undefined otherwise).
+    // "?." in case this page is ever shown without the frame
+    const layout = useOutletContext();
+    const headingDescribedBy = layout?.headingDescribedBy;
 
     // 'loading' (asking the server), 'ready', or 'error' (couldn't load it)
     const [loadState, setLoadState] = useState('loading');
@@ -142,6 +157,9 @@ function CompanyProfile() {
     const [tries, setTries] = useState(0);
     // What's in the boxes
     const [values, setValues] = useState(emptyCompany);
+    // What the server has saved (from loading it, or the last Save). A refused
+    // Save puts locked boxes back to this (see handleSubmit)
+    const [savedValues, setSavedValues] = useState(emptyCompany);
     // The employer status the server sent with the profile ('awaiting', 'verified', ...)
     const [loadedStatus, setLoadedStatus] = useState(null);
     // The red messages next to the boxes ({} = nothing wrong)
@@ -152,6 +170,13 @@ function CompanyProfile() {
     const [saving, setSaving] = useState(false);
     // The form, so the code can put the focus in a box
     const formRef = useRef(null);
+    // The page's title, "Loading ...", and "Couldn't load ...": after Try again
+    // the focus moves to one of them (see the second useEffect)
+    const headingRef = useRef(null);
+    const loadingRef = useRef(null);
+    const loadErrorRef = useRef(null);
+    // true from Try again until the answer is in
+    const retried = useRef(false);
 
     // Load the profile when the page opens (and again after Try again)
     useEffect(() => {
@@ -161,6 +186,7 @@ function CompanyProfile() {
             .then((answer) => {
                 if (!active) return;
                 setValues(answer.company);
+                setSavedValues(answer.company);
                 setLoadedStatus(answer.status);
                 setLoadState('ready');
             })
@@ -174,12 +200,28 @@ function CompanyProfile() {
         };
     }, [tries]);
 
+    // After Try again, keep the keyboard focus somewhere sensible (WCAG 2.4.3).
+    // Pressing it takes the button off the screen, and the focus would fall to
+    // the very top of the page. So it goes to "Loading ..." while it loads, then
+    // to the page's title when it worked (screen readers read the title, then
+    // the form), or to "Couldn't load ..." again if it didn't
+    useEffect(() => {
+        if (!retried.current) return;
+        if (loadState === 'loading') {
+            loadingRef.current?.focus();
+            return;
+        }
+        retried.current = false;
+        if (loadState === 'ready') headingRef.current?.focus();
+        else loadErrorRef.current?.focus();
+    }, [loadState]);
+
     // The status to go by: the newest one we have. useMyAccount asks the server
     // each time an employer page opens (EmployerLayout.jsx), so it wins once it's in
     const status = account.state === 'ready' ? account.employerStatus : (loadedStatus ?? account.employerStatus);
     // Paused by our team: nothing can change
     const readOnly = status === 'suspended';
-    // Verified: the name and website can't change here
+    // Verified: the boxes marked "locks" (name, website, About, headquarters) can't change here
     const locked = status === 'verified';
 
     // Changes one box, and takes its red message and the old "Saved." away
@@ -216,16 +258,41 @@ function CompanyProfile() {
         try {
             const saved = await saveCompany(values, accountId);
             setValues(saved);
+            setSavedValues(saved);
             setMessage(status === 'verified' ? 'Saved.' : 'Saved. Our team uses it to check your organization.');
             // The name may have changed: the top bar's menu and the banner show it
             if (saved.company_name !== account.companyName) reloadMyAccount();
         } catch (error) {
             const field = error.body?.field;
-            if (field && field in emptyCompany) {
+            // 409: the server refused a box that locks once verified, or the
+            // account changed some other way. Usually that means our team JUST
+            // verified the organization while this page was open. Ask for the
+            // newest status, so the page locks those boxes and the banner says so
+            if (error.status === 409) reloadMyAccount();
+
+            if (error.status === 409 && lockedNames.includes(field)) {
+                // Nothing was saved. The locked boxes go back to what's saved:
+                // they're about to turn read-only, and a read-only box still
+                // holding a change would make every Save fail the same way.
+                // "(current) => ..." starts from the newest boxes
+                setValues((current) => {
+                    const next = { ...current };
+                    for (const name of lockedNames) next[name] = savedValues[name];
+                    return next;
+                });
+                // The server's message next to the box it names, and what to do next Save
+                const problems = { [field]: error.message };
+                setErrors(problems);
+                setMessage('Nothing was saved. The locked boxes are back to what was saved: press Save again to keep your other changes.');
+                focusFirstProblem(problems);
+            } else if (field && field in emptyCompany) {
                 // The server said which box: put its message there
                 const problems = { [field]: error.message };
                 setErrors(problems);
                 focusFirstProblem(problems);
+            } else if (error.status === 409) {
+                // The account changed some other way: the server's message says what to do
+                setMessage("Couldn't save: " + error.message);
             } else if (error.status === 403) {
                 // The account can't make changes right now (paused): ask for
                 // the newest status, so the banner says why
@@ -327,26 +394,40 @@ function CompanyProfile() {
         <>
             {/* The name on the browser tab (WCAG) */}
             <title>Company profile | ScoutSearch</title>
-            {/* The page's one <h1> (WCAG) */}
-            <h1 className="employer-page-title">Company profile</h1>
+            {/* The page's one <h1> (WCAG). tabIndex -1 lets the code focus it
+                after Try again, without making it a Tab stop.
+                aria-describedby: the banner's reason, when the account isn't
+                verified or is paused (see bannerDescriptionIds in EmployerLayout.jsx) */}
+            <h1 className="employer-page-title" ref={headingRef} tabIndex={-1} aria-describedby={headingDescribedBy}>
+                Company profile
+            </h1>
             <p className="employer-page-intro">
                 Our team uses this to check your organization. Boxes marked "Shown to students" appear next to
                 your listings; the rest only ScoutSearch sees.
             </p>
 
-            {/* While loading: role="status" reads it out (WCAG) */}
+            {/* While loading: role="status" reads it out (WCAG). tabIndex -1: the
+                focus waits here after Try again */}
             {loadState === 'loading' && (
-                <p role="status" className="employer-company-status">Loading your company profile...</p>
+                <p role="status" className="employer-company-status" ref={loadingRef} tabIndex={-1}>
+                    Loading your company profile...
+                </p>
             )}
 
             {/* Couldn't load it: say so, with a way to try again */}
             {loadState === 'error' && (
                 <div className="employer-company-status">
-                    <p role="alert">Couldn't load your company profile: {loadMessage}</p>
+                    {/* role="alert" reads it out right away. tabIndex -1: the focus
+                        comes back here if Try again didn't work either */}
+                    <p role="alert" ref={loadErrorRef} tabIndex={-1}>
+                        Couldn't load your company profile: {loadMessage}
+                    </p>
                     <button
                         type="button"
                         className="employer-other-button"
                         onClick={() => {
+                            // Remember it was Try again, so the focus moves (see the second useEffect)
+                            retried.current = true;
                             setLoadState('loading');
                             setTries(tries + 1);
                         }}

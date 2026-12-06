@@ -52,6 +52,12 @@ const TermsOfService = lazy(() => import("./pages/TermsOfService.jsx"));
 const EmployerSetup = lazy(() => import("./pages/employer/EmployerSetup.jsx"));
 const EmployerLayout = lazy(() => import("./pages/employer/EmployerLayout.jsx"));
 const CompanyProfile = lazy(() => import("./pages/employer/CompanyProfile.jsx"));
+const EmployerOverview = lazy(() => import("./pages/employer/Overview.jsx"));
+const MyListings = lazy(() => import("./pages/employer/MyListings.jsx"));
+const PostOpportunity = lazy(() => import("./pages/employer/PostOpportunity.jsx"));
+const Applicants = lazy(() => import("./pages/employer/Applicants.jsx"));
+// The admin page (pages/admin/): where the ScoutSearch team checks employers
+const AdminReview = lazy(() => import("./pages/admin/AdminReview.jsx"));
 
 // The path of the page PageChange last handled, like "/discovery". null until
 // the first page opens. Only the path counts: jumping to a section of the
@@ -73,11 +79,18 @@ let pagesSeen = 0;
 // So is a page you're sent to straight from the first one ("/" opens About, a
 // locked page opens Log in, both with "replace"): that's still the page you
 // opened, and its first Tab stop should still be "Skip to main content".
+// A page can still ask for the focus, by sending { focusHeading: true } along
+// with navigate(): the employer setup does, when it swaps itself for /employer
+// with "replace" after it worked. Its button had the focus and is gone, so
+// leaving the focus alone there would lose it, even on the first page (WCAG).
 // It sits inside the ErrorBoundary, which starts over on every page, so this
 // runs once per page, after the page's file has downloaded.
 function PageChange() {
   const location = useLocation();
   const navigationType = useNavigationType();
+  // true if the page that sent you here asked for the focus (see above).
+  // "?." gives undefined instead of an error when nothing was sent
+  const focusAsked = location.state?.focusHeading === true;
   useEffect(() => {
     // Still the same page (a section link, "?job=", or React running effects
     // twice while developing): nothing to do
@@ -85,7 +98,7 @@ function PageChange() {
     handledPage = location.pathname;
     pagesSeen += 1;
     const isFirstPage = pagesSeen === 1 || (pagesSeen === 2 && navigationType === "REPLACE");
-    if (isFirstPage) return;
+    if (isFirstPage && !focusAsked) return;
     if (navigationType !== "POP") window.scrollTo(0, 0);
     const heading = document.querySelector("h1");
     if (heading) {
@@ -94,7 +107,7 @@ function PageChange() {
       heading.setAttribute("tabindex", "-1");
       heading.focus({ preventScroll: true });
     }
-  }, [location.pathname, navigationType]);
+  }, [location.pathname, navigationType, focusAsked]);
   // It doesn't draw anything
   return null;
 }
@@ -230,14 +243,25 @@ function App() {
 
           {/* The employer pages, only for employer accounts. EmployerLayout is
               the frame around all of them (the section menu and the status
-              banner), and the page inside it changes with the address:
-                /employer           Getting started (drawn by EmployerLayout itself)
-                /employer/company   the Company profile
-              (/admin, for the ScoutSearch team, comes with the admin page) */}
+              banner), and the page inside it changes with the address. The
+              index route shows the dashboard at /employer itself. */}
           <Route element={<RequireLogin only={["employer"]} />}>
             <Route path="/employer" element={<EmployerLayout />}>
+              <Route index element={<EmployerOverview />} />
+              <Route path="listings" element={<MyListings />} />
+              <Route path="listings/:id/edit" element={<PostOpportunity />} />
+              <Route path="post" element={<PostOpportunity />} />
+              <Route path="applicants" element={<Applicants />} />
               <Route path="company" element={<CompanyProfile />} />
             </Route>
+          </Route>
+
+          {/* yoursite.com/admin: the admin page, only for admin accounts (the
+              ScoutSearch team checks employers there). Anyone else who opens it
+              is sent to their own home page (RequireLogin.jsx), and the backend
+              refuses them too (backend/src/admin.ts) */}
+          <Route element={<RequireLogin only={["admin"]} />}>
+            <Route path="/admin" element={<AdminReview />} />
           </Route>
 
           {/* The old addresses of My info (/editprofile) and of the public

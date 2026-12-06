@@ -1,5 +1,5 @@
 // Tests for the employer portal's first step (2026-12-05, package P1):
-//   - GET /api/auth/me's new fields: employer_status, employer_note, verified_at
+//   - GET /api/auth/me's new fields: employer_status, employer_note, employer_requested_at, verified_at
 //   - POST /api/auth/employer-request's rules (the checkbox, high school accounts, asking again)
 //   - the company profile: GET and PUT /api/employer/company (employer.ts)
 //   - Download my data and Delete my account for employers (account.ts)
@@ -10,7 +10,8 @@ import { test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import type { AddressInfo } from 'node:net';
 import express from 'express';
-import { startFakeSupabase, resetFake, newUser, addProfile, addRow, tables, brokenTables, afterNextRead } from './fake-supabase.js';
+import { startFakeSupabase, resetFake, newUser, addProfile, addRow, tables, brokenTables, afterNextRead, registerRpc } from './fake-supabase.js';
+import { forgetLimits } from './rate-limit.js';
 
 // the fake has to be running BEFORE the routes are loaded: db.ts makes the Supabase client
 // as soon as it's imported, using SUPABASE_URL
@@ -28,6 +29,8 @@ app.use(express.json());
 app.use('/api/auth', authRouter);
 app.use('/api/employer', employerRouter);
 app.use('/api/account', accountRouter);
+const { default: applyPressesRouter, bostonWeek } = await import('./apply-presses.js');
+app.use('/api/apply-presses', applyPressesRouter);
 const server = app.listen(0);
 const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 
@@ -39,7 +42,7 @@ after(async () => {
   server.close();
   await fake.stop();
 });
-beforeEach(() => resetFake());
+beforeEach(() => { resetFake(); forgetLimits(); });
 
 // one request to our app. Gives back the status and the parsed answer
 async function call(method: string, path: string, options: { token?: string; body?: unknown } = {}) {
@@ -101,8 +104,9 @@ test('me: says an employer\'s state, the admin\'s note, and when they were verif
   assert.equal(answer.body.employer_verified, true);
   assert.equal(answer.body.verified_at, verifiedAt);
   assert.equal(answer.body.employer_note, null);
-  // the two dates only the server uses aren't sent
-  assert.equal('employer_requested_at' in answer.body, false);
+  // when they asked is sent (the waiting banner says "since {date}"); the review date isn't
+  // (it's only what verified_at is made from)
+  assert.equal(answer.body.employer_requested_at, profileOf(verified.id).employer_requested_at);
   assert.equal('employer_reviewed_at' in answer.body, false);
 
   // a rejected one sees the reason; verified_at is only for verified accounts
@@ -112,6 +116,13 @@ test('me: says an employer\'s state, the admin\'s note, and when they were verif
   assert.equal(turnedDown.body.employer_note, 'We couldn\'t find your bakery online');
   assert.equal(turnedDown.body.verified_at, null);
   assert.equal(turnedDown.body.employer_verified, false);
+  assert.equal('employer_reviewed_at' in turnedDown.body, false);
+
+  // an account still waiting gets the date it asked
+  const waiting = employer('awaiting');
+  const stillWaiting = await call('GET', '/api/auth/me', { token: waiting.token });
+  assert.equal(stillWaiting.body.employer_requested_at, profileOf(waiting.id).employer_requested_at);
+  assert.ok(stillWaiting.body.employer_requested_at);
 
   // students and admins have no state
   for (const user of [student(), admin()]) {
@@ -238,7 +249,7 @@ test('company: every kind of employer account can read its own, with its state a
   assert.deepEqual(empty.body, {
     company: {
       company_name: 'Acme Bakery', website: null, industry: null, description: null, company_size: null, headquarters: null,
-      contact_name: null, business_email: null, contact_phone: null, attested_at: null, updated_at: null,
+      contact_name: null, business_email: null, contact_phone: null, attested_at: null, updated_at: null, version: null,
     },
     employer_status: 'awaiting', employer_note: null,
   });
@@ -270,10 +281,11 @@ test('company: saving cleans every box, adds https:// to a bare website, and kee
     body: { ...goodCompany, company_name: '  Acme\tBakery  Co ', industry: 'Food​ and drink', description: 'Line one.\r\nLine two.', employer_id: crypto.randomUUID(), attested_at: null, employer_status: 'verified' },
   });
   assert.equal(answer.status, 200);
+  // (version: the row started at 1; the new name and the new boxes each count one change)
   assert.deepEqual({ ...answer.body.company, updated_at: 'x' }, {
     company_name: 'Acme Bakery Co', website: 'https://bakery.example/', industry: 'Food and drink',
     description: 'Line one.\nLine two.', company_size: '1-10', headquarters: 'Worcester, MA', contact_name: 'Pat Baker',
-    business_email: 'jobs@bakery.example', contact_phone: '(508) 555-0134', attested_at: attested, updated_at: 'x',
+    business_email: 'jobs@bakery.example', contact_phone: '(508) 555-0134', attested_at: attested, updated_at: 'x', version: 3,
   });
   // saved: the name on profiles, the rest in employer_profiles; the body's other fields ignored
   assert.equal(profileOf(user.id).company_name, 'Acme Bakery Co');
@@ -362,15 +374,18 @@ test('company: the boxes students see can\'t hold an email address, a phone numb
   assert.equal(fine.body.company.contact_phone, '(508) 555-0134');
 });
 
-test('company: once verified, the name, website and About are locked (409, "Ask us"); other boxes can change', async () => {
+test('company: once verified, the name, website, About and headquarters are locked (409, "Ask us"); other boxes can change', async () => {
   const user = employer('verified');
   addRow('employer_profiles', {
     employer_id: user.id, website: 'https://bakery.example/', description: 'A family bakery.', industry: 'Food', headquarters: 'Worcester, MA',
   });
-  const same = { company_name: 'Acme Bakery', website: 'https://bakery.example/', description: 'A family bakery.' };
+  const same = { company_name: 'Acme Bakery', website: 'https://bakery.example/', description: 'A family bakery.', headquarters: 'Worcester, MA' };
 
+  // (headquarters too: students see it next to "Verified employer", so a verified bakery in
+  // Worcester can't quietly move itself to somewhere an admin never checked)
   for (const [change, field] of [[{ company_name: 'Google' }, 'company_name'], [{ website: 'https://google.com' }, 'website'],
-    [{ description: 'Now hiring everywhere.' }, 'description'], [{ description: null }, 'description']] as const) {
+    [{ description: 'Now hiring everywhere.' }, 'description'], [{ description: null }, 'description'],
+    [{ headquarters: 'Mountain View, CA' }, 'headquarters'], [{ headquarters: '' }, 'headquarters']] as const) {
     const answer = await call('PUT', '/api/employer/company', { token: user.token, body: { ...same, industry: 'Food', ...change } });
     assert.equal(answer.status, 409, JSON.stringify(change));
     assert.equal(answer.body.field, field);
@@ -379,15 +394,43 @@ test('company: once verified, the name, website and About are locked (409, "Ask 
   assert.equal(profileOf(user.id).company_name, 'Acme Bakery');
   assert.equal(companyOf(user.id)!.website, 'https://bakery.example/');
   assert.equal(companyOf(user.id)!.description, 'A family bakery.');
+  assert.equal(companyOf(user.id)!.headquarters, 'Worcester, MA');
 
-  // the same name, website (typed the short way) and About, with a new industry and headquarters: fine
+  // the same name, website (typed the short way), About and headquarters, with a new industry: fine
   const answer = await call('PUT', '/api/employer/company', {
-    token: user.token, body: { website: 'bakery.example', description: 'A family bakery.', industry: 'Bakeries', headquarters: 'Boston, MA' },
+    token: user.token, body: { website: 'bakery.example', description: 'A family bakery.', headquarters: 'Worcester, MA', industry: 'Bakeries' },
   });
   assert.equal(answer.status, 200);
   assert.equal(answer.body.company.industry, 'Bakeries');
-  assert.equal(answer.body.company.headquarters, 'Boston, MA');
+  assert.equal(answer.body.company.headquarters, 'Worcester, MA');
   assert.equal(answer.body.company.company_name, 'Acme Bakery');
+});
+
+test('company: the version goes up by one for each change an admin would have to read again', async () => {
+  // the version is how an admin's verify proves they read the latest words (employer-portal.sql
+  // step 2b): it has to change whenever the name or a box changes, and only then
+  const user = employer('awaiting');
+  const first = await call('PUT', '/api/employer/company', { token: user.token, body: goodCompany });
+  assert.equal(first.status, 200);
+  assert.equal(first.body.company.version, 1);
+  const read = async () => (await call('GET', '/api/employer/company', { token: user.token })).body.company.version;
+  assert.equal(await read(), 1);
+
+  // saving the very same thing again (typed a little differently): no change, no new version
+  assert.equal((await call('PUT', '/api/employer/company', { token: user.token, body: { ...goodCompany, website: 'HTTPS://bakery.example' } })).status, 200);
+  assert.equal(await read(), 1);
+
+  // one box changes: 2
+  assert.equal((await call('PUT', '/api/employer/company', { token: user.token, body: { ...goodCompany, industry: 'Bakeries' } })).status, 200);
+  assert.equal(await read(), 2);
+
+  // only the name changes (it lives on profiles, not employer_profiles): still counts, 3
+  assert.equal((await call('PUT', '/api/employer/company', { token: user.token, body: { ...goodCompany, industry: 'Bakeries', company_name: 'Acme Bakery LLC' } })).status, 200);
+  assert.equal(await read(), 3);
+
+  // the body can't set it
+  assert.equal((await call('PUT', '/api/employer/company', { token: user.token, body: { ...goodCompany, industry: 'Bakeries', company_name: 'Acme Bakery LLC', version: 99 } })).status, 200);
+  assert.equal(await read(), 3);
 });
 
 test('company: before verification the name and website can change; a suspended account can\'t change anything', async () => {
@@ -508,4 +551,117 @@ test('Delete my account: an employer\'s company profile and listings go with it'
   assert.equal(companyOf(boss.id), undefined);
   assert.deepEqual(tables.jobs!.map((j) => j.id), [kept.id]);
   // (that Opportunities forgets the listings right away is tested in job-cache.test.ts)
+});
+
+const listings = '/api/employer/jobs';
+const fullListing = {
+  title: 'Bakery Intern', organization: 'Acme Bakery', type: 'internship', level: 'college', description: 'Help the bread team',
+  paid: true, apply_url: 'https://bakery.example/apply',
+};
+
+test('employer listing: save a minimal draft, edit, submit, then copy into a clean draft', async () => {
+  const { token } = employer('awaiting');
+  const created = await call('POST', listings, { token, body: { title: 'Bakery Intern', status: 'open' } });
+  assert.equal(created.status, 201, JSON.stringify(created.body));
+  const { id } = created.body.job;
+  assert.equal(created.body.job.status, 'draft');
+  assert.equal(created.body.job.organization, 'Acme Bakery');
+  assert.equal('posted_by' in created.body.job, false);
+  const missing = await call('POST', `${listings}/${id}/submit`, { token });
+  assert.equal(missing.status, 400);
+  assert.equal(missing.body.field, 'type');
+  const edit = await call('PATCH', `${listings}/${id}`, { token, body: fullListing });
+  assert.equal(edit.status, 200);
+  const sent = await call('POST', `${listings}/${id}/submit`, { token });
+  assert.equal(sent.status, 200);
+  assert.equal(sent.body.job.status, 'pending');
+  assert.equal((await call('POST', `${listings}/${id}/pause`, { token })).status, 403);
+  const copy = await call('POST', `${listings}/${id}/copy`, { token });
+  assert.equal(copy.status, 201);
+  assert.equal(copy.body.job.status, 'draft');
+  assert.equal(copy.body.job.deadline, null);
+  assert.notEqual(copy.body.job.id, id);
+  assert.equal((await call('DELETE', `${listings}/${copy.body.job.id}`, { token })).status, 204);
+  assert.deepEqual((await call('GET', listings, { token })).body.jobs.map((job: { id: string }) => job.id), [id]);
+});
+
+test('employer listing: only the owner can read or mutate it and blocked employers may only read', async () => {
+  const owner = employer('suspended');
+  const stranger = employer('verified');
+  const row = addRow('jobs', { ...fullListing, source: 'employer', posted_by: owner.id, external_id: null, status: 'draft' });
+  const path = `${listings}/${row.id}`;
+  assert.equal((await call('GET', path, { token: owner.token })).status, 200);
+  assert.equal((await call('GET', path, { token: stranger.token })).status, 404);
+  assert.equal((await call('DELETE', path, { token: stranger.token })).status, 404);
+  assert.equal((await call('DELETE', path, { token: owner.token })).status, 403);
+});
+
+test('employer listing: live deadline change stays open, stale version conflicts, other edits go to review', async () => {
+  const owner = employer('verified');
+  const row = addRow('jobs', {
+    ...fullListing, source: 'employer', posted_by: owner.id, external_id: null,
+    status: 'open', version: 1, approved_version: 1, approved_copy: fullListing, approved_at: ago(0),
+  });
+  const path = `${listings}/${row.id}`;
+  const date = new Date(Date.now() + 2 * 24 * HOUR).toISOString().slice(0, 10);
+  const deadline = await call('PATCH', path, { token: owner.token, body: { version: 1, deadline: date } });
+  assert.equal(deadline.status, 200, JSON.stringify(deadline.body));
+  assert.equal(deadline.body.job.status, 'open');
+  assert.equal(deadline.body.job.version, 1);
+  assert.equal((await call('PATCH', path, { token: owner.token, body: { version: 2, title: 'Other Intern' } })).status, 409);
+  assert.equal((await call('DELETE', path, { token: owner.token })).status, 409);
+  const pause = await call('POST', `${path}/pause`, { token: owner.token });
+  assert.equal(pause.body.job.status, 'paused');
+  assert.equal((await call('POST', `${path}/resume`, { token: owner.token })).body.job.status, 'open');
+  const sent = await call('PATCH', path, { token: owner.token, body: { version: 1, description: 'Help with the sourdough' } });
+  assert.equal(sent.body.job.status, 'pending');
+  assert.equal(sent.body.sent_for_review, true);
+  assert.equal(sent.body.job.version, 2);
+  assert.ok(sent.body.job.changed_fields.includes('description'));
+  assert.equal('approved_copy' in sent.body.job, false);
+});
+
+test('employer listing: awaiting a company decision caps submitted listings at three', async () => {
+  const owner = employer('awaiting');
+  for (let index = 0; index < 3; index++) {
+    addRow('jobs', { ...fullListing, source: 'employer', posted_by: owner.id, external_id: null, status: 'pending' });
+  }
+  const draft = await call('POST', listings, { token: owner.token, body: fullListing });
+  assert.equal(draft.status, 201);
+  const result = await call('POST', `${listings}/${draft.body.job.id}/submit`, { token: owner.token });
+  assert.equal(result.status, 409);
+  assert.match(result.body.error, /3 of 3/);
+});
+
+test('weekly counts mask zero and small numbers and only include this employer’s listings', async () => {
+  const owner = employer('verified');
+  const other = employer('verified');
+  const week = bostonWeek();
+  const ownJob = () => addRow('jobs', { ...fullListing, posted_by: owner.id, source: 'employer', external_id: null });
+  const small = ownJob();
+  const busy = ownJob();
+  const zero = ownJob();
+  const privateJob = addRow('jobs', { ...fullListing, posted_by: other.id, source: 'employer', external_id: null });
+  addRow('job_apply_presses', { job_id: small.id, week, presses: 4 });
+  addRow('job_apply_presses', { job_id: busy.id, week, presses: 5 });
+  addRow('job_apply_presses', { job_id: privateJob.id, week, presses: 8 });
+  const result = await call('GET', '/api/employer/apply-presses', { token: owner.token });
+  assert.equal(result.status, 200);
+  assert.deepEqual(Object.fromEntries(result.body.job_counts.map((job: { job_id: string; count: unknown }) => [job.job_id, job.count])),
+    { [String(small.id)]: 'fewer than 5', [String(busy.id)]: 5, [String(zero.id)]: 'fewer than 5' });
+});
+
+test('Apply press sends a verified account to the database without saving it in the response', async () => {
+  const owner = employer('verified');
+  const id = crypto.randomUUID();
+  const requests: unknown[] = [];
+  registerRpc('count_apply_press', (request) => { requests.push(request); return null; });
+  assert.equal((await call('POST', '/api/apply-presses', { token: owner.token, body: { job_id: id } })).status, 204);
+  assert.equal((await call('POST', '/api/apply-presses', { body: { job_id: id } })).status, 204);
+  assert.deepEqual(requests, [
+    { target_job: id, clicking_account: owner.id },
+    { target_job: id, clicking_account: null },
+  ]);
+  assert.equal(bostonWeek(new Date('2026-11-02T04:59:59Z')), '2026-10-26');
+  assert.equal(bostonWeek(new Date('2026-11-02T05:00:00Z')), '2026-11-02');
 });

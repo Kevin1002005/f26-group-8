@@ -63,7 +63,10 @@ Everything needed to run, change, and deploy ScoutSearch. For what the project i
 │   │   ├── middleware.ts         authenticateToken and requireRole
 │   │   ├── db.ts                 Shared Supabase client
 │   │   ├── auth.ts               /api/auth: your account and employer requests
-│   │   ├── jobs.ts               /api/jobs: listings, matching, refresh, employer routes
+│   │   ├── jobs.ts               /api/jobs: listings, matching, refresh (read only)
+│   │   ├── job-status.ts         Which job statuses students can reach (lists, links, tracker)
+│   │   ├── employer.ts           /api/employer: the employer's company profile
+│   │   ├── listing-rules.ts      Field and text rules for employer listings and company profiles
 │   │   ├── applications.ts       /api/applications
 │   │   ├── resumes.ts            /api/resumes
 │   │   ├── student-profile.ts    /api/student-profile
@@ -90,6 +93,7 @@ Everything needed to run, change, and deploy ScoutSearch. For what the project i
 │   ├── vite.config.js            Dev proxy and build settings
 │   └── plans.md                  Frontend task list
 ├── .github/workflows/            Scheduled job import
+├── docs/employer-portal/         Employer portal decisions and build plan
 ├── DESIGN.md                     Design system
 └── PRODUCT.md                    Product brief
 ```
@@ -124,6 +128,10 @@ In Supabase, open **SQL Editor** and run each file in `backend/sql/`, in this or
 | 4 | `applications.sql` | The Application tracker (needs `jobs.sql` first) |
 | 5 | `resumes.sql` | Saved resumes |
 | 6 | `student_profiles.sql` | The welcome guide and My info |
+| 7 | `employer-portal.sql` | Employer accounts, company profiles, listing review, reports, and Apply-press counts (needs `applications.sql` first) |
+
+> [!IMPORTANT]
+> Run `employer-portal.sql` in the SQL Editor **before** deploying the server code that uses it, and again whenever it changes. The employer routes read its columns and tables, and the database now refuses the old "a verified employer's post opens right away" on purpose. The first run also sends employer listings that were live before this back to waiting for review, because no admin ever read them (running it again changes nothing). On the live site, every release goes in this order: **SQL first, then Render (backend), then Vercel (frontend)**. After running it, do the permission check in the [security checklist](#5-security-checklist).
 
 `drop-old-users.sql` is not part of setup. It's a one-time cleanup that drops the `public.users` table used by the old password login (see the [security checklist](#5-security-checklist)).
 
@@ -218,25 +226,30 @@ Backend tests use Node's built-in test runner (`node:test`) through `tsx`. The r
 
 ## Frontend routes
 
-Routes are defined in `frontend/src/App.jsx`. `RequireLogin` sends logged-out visitors to the login page.
+Routes are defined in `frontend/src/App.jsx`. `RequireLogin` sends logged-out visitors to the login page, and sends a logged-in account that opens another role's page to its own home page.
 
 | Path | Page | Who can open it |
 |---|---|---|
 | `/about` | About (`/` redirects here) | Everyone |
-| `/login`, `/signup`, `/reset-password` | Log in, sign up, password reset | Everyone |
+| `/login`, `/signup`, `/reset-password` | Log in, sign up (with the Student / Employer choice), password reset | Everyone |
 | `/privacy-policy`, `/cookie-policy`, `/terms-of-service` | Legal pages | Everyone |
-| `/discovery` | Opportunities | Everyone (guests see the public list) |
-| `/welcome` | Welcome guide | Logged in |
-| `/my-info` | My info | Logged in |
-| `/applications` | Application tracker ("My applications") | Logged in |
-| `/resume` | Resume builder | Logged in |
+| `/discovery` | Opportunities | Everyone (guests see the public list; employers and admins see it the way a guest does) |
+| `/home` | Sends you to your own home page | Logged in |
 | `/settings` | Settings | Logged in |
+| `/welcome` | Welcome guide | Students |
+| `/my-info` | My info | Students |
+| `/applications` | Application tracker ("My applications") | Students |
+| `/resume` | Resume builder | Students |
+| `/employer/setup` | Employer setup: turns an account into an employer account, or asks again after a rejection | Students and employers |
+| `/employer`, `/employer/company` | Employer pages: Getting started and the Company profile | Employers |
+
+The employer pages are being built in stages (the employer portal, see [`backend/plans.md`](backend/plans.md)). The admin page (`/admin`) comes with the admin routes.
 
 The Feed, Network, Messages, and public Profile pages were removed in November 2026, along with everything posted to the Feed. `/profile` and `/editprofile` redirect to `/my-info`, and `/feed` redirects to `/discovery`. Any other address shows the Not Found page.
 
 ## API reference
 
-Every route is under `/api` and returns JSON. Errors look like `{ "error": "<message>" }`. Protected routes need `Authorization: Bearer <Supabase access token>`. The full contract, with request and response shapes, is in [`backend/plans.md`](backend/plans.md).
+Every route is under `/api` and returns JSON. Errors look like `{ "error": "<message>" }`. Protected routes need `Authorization: Bearer <Supabase access token>`. Request and response shapes for the older routes are in [`backend/plans.md`](backend/plans.md); the employer portal's routes are described below, and their design is in [`docs/employer-portal/`](docs/employer-portal/). Some errors also name the form box that's wrong: `{ "error": "...", "field": "website" }`.
 
 **Access:** *Public* means no login. *Login* means any logged-in user. *Employer* and *Admin* are roles stored in `profiles`.
 
@@ -250,22 +263,44 @@ Every route is under `/api` and returns JSON. Errors look like `{ "error": "<mes
 
 | Method | Path | Access | Description |
 |---|---|---|---|
-| GET | `/api/auth/me` | Login | Your profile and role. Created on the first call. |
-| POST | `/api/auth/employer-request` | Login (students) | Turns the account into an unverified employer. Body: `{ "company_name": "..." }` |
-| GET | `/api/account/export` | Login | Download my data |
-| DELETE | `/api/account` | Login | Deletes the login, along with its profile, tracker, and resumes |
+| GET | `/api/auth/me` | Login | Your profile and role, and where an employer account stands. Created on the first call. |
+| POST | `/api/auth/employer-request` | Login (see below) | Turns the account into an employer account waiting for review. Body: `{ "company_name": "...", "agree": true }` |
+| GET | `/api/account/export` | Login | Download my data (for employers, also the company profile and every listing; for everyone, the reports they filed) |
+| DELETE | `/api/account` | Login | Deletes the login, along with its profile, tracker, and resumes, and an employer's company profile and listings |
+
+**`GET /api/auth/me`** returns `{ id, email, username, display_name, avatar_url, role, company_name, employer_verified, employer_status, employer_note, employer_requested_at, verified_at }`:
+
+- `employer_status`: where an employer account stands: `awaiting` (waiting for an admin to check the organization), `verified`, `rejected` (an admin said no; they may fix things and ask again), or `suspended` (read-only, can't ask again). `null` for students and admins. `employer_verified` is still sent, and is `true` exactly when the status is `verified`.
+- `employer_note`: the admin's reason when the account is rejected or suspended, shown to the employer. Otherwise `null`.
+- `employer_requested_at`: when the account last asked to be an employer (the waiting banner's "since {date}"), or `null` if it never asked.
+- `verified_at`: when an admin verified this employer, or `null` if they aren't verified.
+
+**`POST /api/auth/employer-request`** answers `{ profile }`, in the same shape as `/me`, with `role: "employer"` and `employer_status: "awaiting"`. Nothing the account posts can reach students until an admin checks the organization **and** approves each listing.
+
+- **Who may ask:** a student, unless their student profile says high school (many are minors); or an employer an admin turned down (`rejected`), which goes back to `awaiting` with the old reason cleared. Never an admin, or an employer who's waiting, verified, or suspended.
+- `agree` must be exactly `true`: the required box "I'm 18 or older, I'm allowed to post for this organization, and I'll follow these rules". When it was ticked is kept with the company profile.
+- `400 { error, field }`: the company name is missing, empty, over 100 letters, or has a character that can't be saved (`field: "company_name"`), or `agree` isn't `true` (`field: "agree"`).
+- `409`: an admin account, an employer who isn't `rejected`, a high school account, or the account changed while the request was being handled.
+- `429`: asked less than a day ago (at most once a day).
+- Anything else in the body (`role`, `employer_status`, `employer_verified`...) is ignored. No request can verify anyone or make anyone an admin.
 
 ### Jobs
 
 | Method | Path | Access | Description |
 |---|---|---|---|
 | GET | `/api/jobs` | Public | Open jobs, newest first, 50 per page. Query: `type`, `level`, `setting`, `paid`, `q`, `page` |
-| GET | `/api/jobs/:id` | Public | One job |
+| GET | `/api/jobs/:id` | Public | One job, if it's open, paused, or closed (see below) |
 | GET | `/api/jobs/for-me` | Login | Opportunities: every filter and sort, with Best fit scores and reasons |
 | GET | `/api/jobs/picked` | Login | Picked for you: the 3 best-fitting jobs. Query: `round`, `hide` |
 | GET | `/api/jobs/refresh` | Login | When the job sites were last checked |
 | POST | `/api/jobs/refresh` | Login | Checks the job sites for new listings, at most once every 30 minutes site-wide |
 | POST | `/api/web-search` | Login | Search the web (see [below](#search-the-web)) |
+
+Which jobs students can reach is decided in one place, `backend/src/job-status.ts`:
+
+- **The lists** (`/api/jobs`, `/for-me`, `/picked`) only ever show `open` jobs, and only open jobs are sent for AI tagging.
+- **A job by link** (`/api/jobs/:id`) answers for `open`, `paused`, and `closed` jobs, so a link a student saved doesn't turn into "not found". A paused or closed job comes back with `apply_url: null` (the page says it isn't taking applications). A `draft`, `pending` (waiting for review), or `rejected` (needs changes, or taken down) job is a `404`, the same as a job that doesn't exist.
+- **Public job answers never include `posted_by`** (which employer account posted the job). The list of columns they send is `PUBLIC_JOB_COLUMNS` in `jobs.ts`.
 
 ### Student data
 
@@ -278,21 +313,75 @@ Every route is under `/api` and returns JSON. Errors look like `{ "error": "<mes
 
 These routes only ever read or change the logged-in student's own data.
 
-### Employer and admin
+Saving one of our jobs to the tracker (`POST /api/applications` with `{ "job_id": "..." }`) follows the same rule as a job by link: an `open`, `paused`, or `closed` job can be saved, and a `draft`, `pending`, or `rejected` one is a `404` and saves nothing. The card's title, company, deadline, and link are copied from the job, never from the request, and the card keeps the job's apply link only while the job is `open` (a paused or closed job is saved with `link: null`).
+
+### Employer
+
+Every `/api/employer` route needs a login **and** an employer account: guests get `401`, and students and admins get `403`. Hiding links on the website isn't the protection; these checks are.
 
 | Method | Path | Access | Description |
 |---|---|---|---|
-| GET | `/api/jobs/mine` | Employer | Your posts, in every status |
-| POST | `/api/jobs` | Employer | Posts a job. It stays `pending` until the employer is verified. |
-| PATCH | `/api/jobs/:id` | Employer, Admin | Edits a job |
-| POST | `/api/jobs/:id/close` | Employer, Admin | Closes an open job. Its link keeps working. |
-| DELETE | `/api/jobs/:id` | Employer, Admin | Employers can withdraw a pending post. Admins can remove any job. |
+| GET | `/api/employer/company` | Employer | Your company profile and where your account stands: `{ company, employer_status, employer_note }` |
+| PUT | `/api/employer/company` | Employer (not suspended) | Saves the whole company profile: `{ company }` |
 
-Employers can only change their own jobs, and each can have at most 100 open or pending jobs. To verify an employer, an admin runs this in the Supabase SQL Editor, which also opens all of that employer's pending jobs:
+`company` is `{ company_name, website, industry, description, company_size, headquarters, contact_name, business_email, contact_phone, attested_at, updated_at, version }`, each `null` until it's filled in. `description` is the "About" box, and `attested_at` is when the sign-up box was ticked. `version` is read only: the database adds one every time the name or a box changes, and an admin's verify sends the version they read, so nobody verifies words they didn't see.
+
+- **PUT body:** `{ company_name?, website, industry?, description?, company_size?, headquarters?, contact_name?, business_email?, contact_phone? }`. It replaces the whole profile, so a box that's left out or empty is saved empty. Anything else in the body is ignored. `company_name` is optional (it was set by the employer request) but can't be emptied.
+- **Website** is required: any page that shows the organization (its own site, a Google Maps or Yelp page, a school department page). `https://` only; `bakery.com` gets `https://` added. It can't contain a user name, an IP address, or `localhost`.
+- **Company size** is one of `1-10`, `11-50`, `51-200`, `201-500`, `501-1000`, `1001-5000`, `5001+`.
+- **Industry, About, and headquarters** will be shown to students, so they can't contain an email address, a phone number, or a link. Contact name, business email, and contact phone are only for ScoutSearch's admins. Nothing proves the employer owns the business email, so admins will see it labelled "not checked" and check the confirmed login email instead.
+- **Errors:** `400 { error, field }` names the box that's wrong, in plain words. `403` for a suspended account (it can read its profile but not change it). `409 { error, field }` when a verified employer changes the company name, website, About, or headquarters: an admin checked those, so only an admin can change them ("Ask us to change it"). `409` also when the account changed while the form was being saved.
+
+What each employer state may do here: `awaiting` and `rejected` read and change the whole profile (a rejected one fixes it, then asks again with `POST /api/auth/employer-request`); `verified` the same, except the four locked boxes; `suspended` read only.
+
+| Method | Path | Description |
+|---|---|---|
+| GET | `/api/employer/jobs`, `/api/employer/jobs/:id` | Read your listings in any account state. |
+| POST | `/api/employer/jobs` | Create a draft. A title is enough to save a draft. |
+| PATCH | `/api/employer/jobs/:id` | Save listing fields, optionally with the version you read. Changing public fields other than the deadline sends a live or paused listing back to review. |
+| POST | `/api/employer/jobs/:id/submit` | Validate the whole listing and submit it for review. |
+| POST | `/api/employer/jobs/:id/pause`, `/resume`, `/close`, `/reopen` | Change the visibility of an approved listing. Reopening after an old approval requires a new review. |
+| POST | `/api/employer/jobs/:id/copy` | Create a draft with the same fields and an empty deadline. |
+| DELETE | `/api/employer/jobs/:id` | Delete a listing that has never been approved. |
+| GET | `/api/employer/apply-presses` | Read the current Boston week's totals for your listings. Counts below five return `"fewer than 5"`. |
+
+Awaiting and verified employers can save drafts and submit for review. Only verified employers can pause, resume, close, or reopen. Employer listings never open without listing approval. Old `/api/jobs` write routes and `/api/jobs/mine` have been removed.
+
+### Admin
+
+The `/admin` page uses these routes. Every route checks for a signed-in admin.
+
+| Method | Path | Description |
+|---|---|---|
+| GET | `/api/admin/employers` | List companies, optionally filtered by status. |
+| POST | `/api/admin/employers/:id/status` | Verify with the company version read, reject, or suspend. |
+| GET | `/api/admin/jobs` | Read the listing queue and review flags. |
+| POST | `/api/admin/jobs/:id/approve`, `/reject` | Approve the version read, or send it back with a note. |
+| PATCH, DELETE | `/api/admin/jobs/:id` | Edit the version read or remove the listing. Both actions are audited. |
+| GET | `/api/admin/reports` | Review filed reports. |
+| POST | `/api/admin/reports/:id/resolve` | Dismiss a report, take down the employer listing, or suspend the company. |
+
+Company verification and listing approval are separate decisions. If needed, an admin can set the company state in the Supabase SQL Editor (find the company ID in **Table Editor → profiles**).
 
 ```sql
-select public.verify_employer('<employer-user-id>');
+-- verify (verify_employer('<employer-user-id>') does the same)
+select public.set_employer_status('<employer-user-id>', 'verified');
+-- reject or suspend, with the reason the employer will see
+select public.set_employer_status('<employer-user-id>', 'rejected', 'We couldn''t find your organization online');
 ```
+
+Rejecting or suspending takes down that employer's live, paused, and closed listings (and their waiting ones), and takes those listings' links off students' trackers (the cards stay). Lifting it later reopens nothing.
+
+Always use `set_employer_status`: the database refuses a hand edit of `employer_status` or `employer_verified` in the Table Editor (`Change an employer's state with public.set_employer_status(...)`). It also refuses changing the role of a suspended employer, or of one with listings students could have seen (delete those listings first; drafts can stay). The admin page passes a fifth value, the company profile `version` the admin read, and verifying fails with `The company profile changed while you were reading it` if the employer saved something since. Deleting an employer listing also takes its link off students' trackers.
+
+### Public company information
+
+`GET /api/jobs/:id/company` returns the website domain, description, and headquarters for a linkable employer listing with a verified company profile. Contact details stay private.
+
+### Reports and Apply presses
+
+- `POST /api/reports` takes `{ job_id, reason, details? }` from a signed-in account. Repeated reports from the same account return the original report. A third unresolved report from distinct students hides an open employer listing and clears its tracker links by job ID. Imported listings stay visible while the team reviews their reports.
+- `POST /api/apply-presses` accepts `{ job_id }` and returns `204`. It counts presses on open employer listings, skips presses by the signed-in listing owner, and stores only the listing, Boston week, and total.
 
 ## Job importer
 
@@ -373,6 +462,8 @@ The facts behind these pages are in `frontend/src/data/legal.js`: who runs the s
 | Database and auth | Supabase |
 | Scheduled imports | GitHub Actions |
 
+**Release order:** when a change includes SQL, run the SQL in the Supabase SQL Editor first, then deploy Render, then Vercel. In any other order, new server code would ask for columns the database doesn't have yet, or new pages would call routes the old server doesn't have.
+
 ### 1. Backend (Render)
 
 Create a web service from the GitHub repo:
@@ -438,12 +529,43 @@ These settings live in the dashboards, not the code, so someone with access need
 - [ ] **Supabase → Project Settings → Data API:** note the **Max Rows** value (1000 by default).
 - [ ] **Old password login:** `/auth/signup` and `/auth/login` were removed (`backend/plans.md`, Task S5). Redeploy Render so they're gone from the live API too, then run `backend/sql/drop-old-users.sql` to drop the table they used.
 
+**Before employers are invited (the employer portal).** An admin account can verify employers and approve what students see, so it gets more protection than a normal login. Until the admin page has its own two-step login (planned for later), Kevin checks these (the security review's conditions, decision D24):
+
+- [ ] **A separate admin account:** not the account used as a student or for testing.
+- [ ] **That account's login is strong:** Google 2-step verification if it logs in with Google, otherwise a long password that isn't used anywhere else.
+- [ ] **Supabase dashboard:** two-factor authentication on, for everyone with access to the project.
+- [ ] **Make it an admin by hand, and only that account.** No route can make anyone an admin. In the SQL Editor:
+
+  ```sql
+  update public.profiles set role = 'admin' where id = '<admin-account-id>';
+  ```
+
+- [ ] **Supabase → Authentication → URL Configuration:** the live site's `/login?next=employer` is allowed. Sign up sends employers there after the confirm-email link and after Google. The `https://YOUR-PROJECT.vercel.app/**` entry covers it; if the list has exact addresses instead, add `https://YOUR-PROJECT.vercel.app/login?next=employer`.
+- [ ] **Confirm email** is still on (see above). Admins check an employer's confirmed login email, so it has to be one the employer really owns.
+- [ ] **A team contact email** is chosen and filled in as `teamEmail` in `frontend/src/data/legal.js`. The About page reads it, and the employer pages and the admin page's "Email this employer" button will too. Until then it's empty and no email is shown.
+- [ ] **After running `employer-portal.sql`** (and after every time it's run again): its functions must not be callable with the publishable key. Call one the way a browser could, with placeholders replaced (the all-zeros id matches no account, so nothing can change even if the check fails):
+
+  ```bash
+  curl -i -X POST "<SUPABASE_URL>/rest/v1/rpc/set_employer_status" \
+    -H "apikey: <PUBLISHABLE_KEY>" \
+    -H "Content-Type: application/json" \
+    -d '{"target_id":"00000000-0000-0000-0000-000000000000","new_status":"verified"}'
+  ```
+
+  The answer must be `401` (or `403`) with `"code":"42501"` and `permission denied for function set_employer_status`. Anything else, such as `No employer profile with id ...`, means anyone can call it: run step 14 of `employer-portal.sql` (the `revoke` lines) again and repeat the check. `Could not find the function` means the file hasn't been run yet. Never use the secret key for this check.
+
 ### 6. Check the live site
 
 - Open a deep link such as `/discovery` directly, then refresh it.
 - Sign up, log in (email and Google), and log out.
 - Request a password reset: the email's link must open the Vercel site, not localhost.
 - Opportunities loads real jobs. Save one: it appears on the Application tracker with "Saved to your account." under the title. Log in on a second device or a private window, and it's there too. Do the same check for the Resume builder.
+- **Employer accounts** (after `employer-portal.sql` has been run, and with a test email that isn't anyone's real employer account):
+  - On `/signup`, choose **Employer** and sign up. The confirm-email link (or Google) brings you to `/employer/setup`, never the student welcome guide. Fill in the company name and tick the box.
+  - Log in as that employer: `/employer` loads with the **"We're checking {company}"** banner (status `awaiting`). Opening a student page such as `/applications` sends you back to your own home page.
+  - On `/employer/company`, fill in a website such as `bakery.com` and save. It comes back as `https://bakery.com/`, and is still there after a reload.
+  - As an admin, verify the account in the SQL Editor (see [Admin](#admin)): `select public.set_employer_status('<employer-user-id>', 'verified');`. Reload `/employer`: the banner says **"You're verified"**. Nothing opens: `select id, status from public.jobs where posted_by = '<employer-user-id>';` shows no `open` listing (each listing still needs its own approval).
+  - Delete the test account afterward (**Settings → Delete my account**).
 - The browser console (F12) shows no errors. On preview deployments, an error about `vercel.live` is expected: the CSP blocks Vercel's comment toolbar. It's harmless, and the toolbar can be turned off in the project's settings.
 
 ### Security headers
@@ -470,6 +592,7 @@ Two other CSP rules to keep in mind:
 |---|---|
 | [`backend/plans.md`](backend/plans.md) | Backend task list, owners, and the API contract |
 | [`frontend/plans.md`](frontend/plans.md) | Frontend task list and open decisions |
+| [`docs/employer-portal/`](docs/employer-portal/) | The employer portal: the team's binding decisions (`20-decisions-v2.md`) and the build plan (`22-tpm-build-plan.md`) |
 | [`PRODUCT.md`](PRODUCT.md) | Product brief: users, positioning, constraints, and principles |
 | [`DESIGN.md`](DESIGN.md) | Design system: colors, typography, and components |
 | [`CLAUDE.md`](CLAUDE.md), [`AGENTS.md`](AGENTS.md) | Instructions for AI coding assistants |

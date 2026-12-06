@@ -16,7 +16,9 @@
 //   /rest/v1/rpc/<function>     a database function: a test says what it does with registerRpc
 // and a few of the database's own rules (defaults, unique ids, foreign keys and what happens to the
 // rows that point at a deleted one, the checks in backend/sql/, and the employer portal's triggers
-// in employer-portal.sql), with the same error codes Postgres gives (23505, 23503, 23514...).
+// in employer-portal.sql: profiles_keep_employer_status and its refusals, the company profile's
+// version, counting listing edits, the open rules, how a new listing starts, and clearing tracker
+// links when a listing is deleted), with the same error codes Postgres gives (23505, 23503, 23514...).
 // It's a stand-in, not the real thing: the QA harness runs the real SQL (scratchpad stack.mjs).
 // When a route needs something new from the database, add it here AND check it there.
 import http from 'node:http';
@@ -177,9 +179,9 @@ function jobDefaults(): Row {
     pay_min: null, pay_max: null, pay_period: null, benefits: [], coop_term: null, duration_weeks: null,
     eligible_majors: [], eligible_years: [], min_age: null, min_experience_years: null, schedule: null,
     apply_instructions: null, required_documents: [],
-    // step 4: review
-    version: 1, approved_version: null, submitted_at: null, edited_at: null, approved_at: null,
-    reviewed_at: null, reviewed_by: null, review_note: null,
+    // step 4: review (edited_at defaults to now(), like the real column)
+    version: 1, approved_version: null, submitted_at: null, edited_at: now(), approved_at: null,
+    reviewed_at: null, reviewed_by: null, review_note: null, approved_copy: null,
   };
 }
 
@@ -193,10 +195,12 @@ const DEFAULTS: Record<string, () => Row> = {
   employer_profiles: () => ({
     website: null, industry: null, description: null, company_size: null, headquarters: null,
     contact_name: null, business_email: null, contact_phone: null, attested_at: null, created_at: now(), updated_at: now(),
+    // step 2b: one more every time the company profile changes (countCompanyEdits below)
+    version: 1,
   }),
   job_reports: () => ({ id: randomUUID(), details: null, created_at: now(), resolved_at: null, resolved_by: null, resolution: null }),
   admin_actions: () => ({
-    id: nextActionId++, admin_id: null, employer_id: null, job_id: null, report_id: null, job_version: null,
+    id: nextActionId++, admin_id: null, employer_id: null, employer_email: null, job_id: null, report_id: null, job_version: null,
     label: null, note: null, created_at: now(),
   }),
   job_apply_presses: () => ({ presses: 0 }),
@@ -211,7 +215,7 @@ const COLUMNS: Record<string, string[]> = {
   jobs: ['title', 'organization', 'type', 'level', 'source', 'ai_majors', 'ai_skills', 'ai_tagged_at', ...Object.keys(jobDefaults())],
   employer_profiles: ['employer_id', ...Object.keys(DEFAULTS.employer_profiles!())],
   job_reports: ['job_id', 'job_title', 'organization', 'reporter_id', 'reason', ...Object.keys(DEFAULTS.job_reports!())],
-  admin_actions: ['action', 'id', 'admin_id', 'employer_id', 'job_id', 'report_id', 'job_version', 'label', 'note', 'created_at'],
+  admin_actions: ['action', 'id', 'admin_id', 'employer_id', 'employer_email', 'job_id', 'report_id', 'job_version', 'label', 'note', 'created_at'],
   job_apply_presses: ['job_id', 'week', 'presses'],
 };
 function unknownColumn(table: string, columns: string[]): string | null {
@@ -277,6 +281,9 @@ const between = (value: unknown, low: number, high: number) => value === null ||
 const NOT_FOR_OUR_STUDENTS = /\b(ph\.?\s?d|doctoral|postdoctoral|post-?docs?|master['’]?s|mba|graduate|grad)\b/i;
 export const JOB_STATUSES = ['draft', 'pending', 'open', 'paused', 'closed', 'rejected'];
 export const EMPLOYER_STATUSES = ['awaiting', 'verified', 'rejected', 'suspended'];
+// the statuses students can reach (job-status.ts's LINKABLE): an employer listing in one of these
+// always holds the version an admin approved
+const SHOWN = ['open', 'paused', 'closed'];
 function checkRow(table: string, row: Row): DbError | null {
   // Postgres can't store the "null" character \u0000, or half of an emoji (a lone surrogate),
   // in a text column: 22P05 (in text[] lists too)
@@ -301,14 +308,20 @@ function checkRow(table: string, row: Row): DbError | null {
   }
   if (table === 'jobs') {
     if (typeof row.title !== 'string' || typeof row.organization !== 'string') return dbError(400, '23502', 'null value in a not-null column');
-    if (!['internship', 'co-op', 'research', 'program'].includes(row.type as string)) return refused('jobs_type_check');
-    if (!['high-school', 'college', 'both'].includes(row.level as string)) return refused('jobs_level_check');
+    if (!oneOf(row.type, ['internship', 'co-op', 'research', 'program'])) return refused('jobs_type_check');
+    if (!oneOf(row.level, ['high-school', 'college', 'both'])) return refused('jobs_level_check');
+    if ((row.type == null || row.level == null) && !(row.source === 'employer' && row.status === 'draft')) {
+      return refused('jobs_type_level_unless_draft');
+    }
     if (row.setting !== null && !['remote', 'hybrid', 'on-site'].includes(row.setting as string)) return refused('jobs_setting_check');
     if (!JOB_STATUSES.includes(row.status as string)) return refused('jobs_status_check');
     // imported jobs keep the old three statuses
     if (row.source !== 'employer' && !['pending', 'open', 'closed'].includes(row.status as string)) return refused('jobs_new_statuses_employer_only');
-    // an open employer listing is exactly the version an admin approved
-    if (row.source === 'employer' && row.status === 'open' && row.version !== row.approved_version) return refused('jobs_open_means_approved');
+    // an employer listing students can reach (open, or paused or closed by link) is exactly the
+    // version an admin approved (jobs_shown_means_approved, step 5)
+    if (row.source === 'employer' && SHOWN.includes(row.status as string) && row.version !== row.approved_version) {
+      return refused('jobs_shown_means_approved');
+    }
     if (row.reviewed_by !== null && row.reviewed_by !== undefined && row.reviewed_by === row.posted_by) return refused('jobs_no_self_review');
     if (row.apply_url !== null && !/^https?:\/\//i.test(row.apply_url as string)) return refused('jobs_apply_url_is_web_link');
     if (NOT_FOR_OUR_STUDENTS.test(row.title)) return refused('jobs_title_for_our_students');
@@ -368,18 +381,57 @@ function checkRow(table: string, row: Row): DbError | null {
 // ---------- the triggers in employer-portal.sql ----------
 
 // profiles_keep_employer_status (step 1): employer_status and employer_verified stay in step.
-// old = the row before (null for a new row). A write to employer_verified never changes 'suspended'
+// old = the row before (null for a new row: then a row made with only employer_verified follows it)
 function keepEmployerStatus(old: Row | null, row: Row): Row {
   const next = { ...row };
-  if (!old) {
-    if ((next.employer_status === null || next.employer_status === undefined) && next.employer_verified === true) next.employer_status = 'verified';
-  } else if (next.employer_verified !== old.employer_verified && next.employer_status === old.employer_status
-    && old.employer_status !== 'suspended') {
-    next.employer_status = next.employer_verified ? 'verified' : 'awaiting';
+  if (!old && (next.employer_status === null || next.employer_status === undefined) && next.employer_verified === true) {
+    next.employer_status = 'verified';
   }
   next.employer_status = next.role === 'employer' ? (next.employer_status ?? 'awaiting') : null;
   next.employer_verified = next.employer_status === 'verified';
   return next;
+}
+
+// The same trigger's refusals, for a CHANGE to a profile (the security review of P1). In the real
+// database only set_employer_status may change an employer's state (it turns on a setting the
+// trigger checks). Nothing here is set_employer_status: the tests fake that function with
+// registerRpc, and those handlers change the rows directly. So every change that comes through
+// the fake's REST API is a route's own write, and gets the same answer the real database gives one:
+//   - employer_verified written on its own: refused
+//   - employer_status changed, except null -> 'awaiting' (a student asking) and 'rejected' ->
+//     'awaiting' (asking again): refused
+//   - role changed away from employer while suspended, or with any listing that isn't a draft: refused
+// row = the old row with the changes, before keepEmployerStatus tidies it. Gives back an error, or null
+function profileChangeProblem(old: Row, row: Row): DbError | null {
+  const toUse = 'Change an employer\'s state with public.set_employer_status(...)';
+  if (row.employer_verified !== old.employer_verified && same(row.employer_status, old.employer_status)) return refused(toUse);
+  if (row.role === 'employer' && !same(row.employer_status, old.employer_status)
+    && !(row.employer_status === 'awaiting' && (old.employer_status == null || old.employer_status === 'rejected'))) {
+    return refused(toUse);
+  }
+  if (old.role === 'employer' && row.role !== 'employer') {
+    if (old.employer_status === 'suspended') return refused('A suspended employer account can\'t stop being an employer');
+    const shown = (tables.jobs ?? []).some((j) => j.posted_by === old.id && j.source === 'employer' && j.status !== 'draft');
+    if (shown) return refused('This employer still has listings students could have seen');
+  }
+  return null;
+}
+
+// employer_profiles_count_edits (step 2b): the company profile's version goes up by exactly one
+// whenever a company box changes, or a change asks for a new version (the company name trigger
+// below); otherwise it stays (nobody can set it by hand)
+const COMPANY_BOXES = ['website', 'industry', 'description', 'company_size', 'headquarters', 'contact_name', 'business_email', 'contact_phone'];
+function countCompanyEdits(old: Row, row: Row): Row {
+  const changed = COMPANY_BOXES.some((column) => !same(old[column], row[column])) || !same(old.version, row.version);
+  return { ...row, version: changed ? Number(old.version) + 1 : old.version };
+}
+
+// profiles_count_company_name (step 2b): after a profile's company_name changes, its company
+// profile (if it has one) gets a new version too. Runs after the profile change is saved
+function afterProfileSaved(old: Row, row: Row) {
+  if (same(old.company_name, row.company_name)) return;
+  const company = (tables.employer_profiles ?? []).find((c) => c.employer_id === row.id);
+  if (company) company.version = Number(company.version) + 1;
 }
 
 // the listing fields whose change raises version (step 7): everything but the deadline and status
@@ -398,17 +450,23 @@ function countEmployerEdits(old: Row, row: Row): Row {
   } else {
     next.version = old.version;   // nobody sets it by hand
   }
-  if (next.status === 'open' && next.reviewed_by != null && next.reviewed_at !== old.reviewed_at) {
+  // an admin's own edit (reviewed_at and reviewed_by stamped) of a listing students can already
+  // reach counts as approved, and restarts the 90 days. Only when the status stays the same:
+  // every move INTO open goes through review_job
+  if (old.status === next.status && SHOWN.includes(next.status as string)
+    && next.reviewed_by != null && next.reviewed_at !== old.reviewed_at) {
     next.approved_version = next.version;
+    next.approved_at = now();
+    next.approved_copy = Object.fromEntries(VERSIONED.map((field) => [field, next[field] ?? null]));
   }
   return next;
 }
 
-// jobs_employer_open_rules (step 8), for an employer listing becoming open. statusWritten: the
-// change named status (the real trigger is "update OF status"). Gives back the row, or an error
+// jobs_employer_open_rules (step 8), for an employer listing that is open after an insert or a
+// change (whatever columns the change names). Gives back the row, or an error
 const NINETY_DAYS = 90 * 24 * 60 * 60 * 1000;
-function employerOpenRules(old: Row | null, row: Row, statusWritten: boolean): Row | DbError {
-  if (row.source !== 'employer' || row.status !== 'open' || (old && !statusWritten)) return row;
+function employerOpenRules(old: Row | null, row: Row): Row | DbError {
+  if (row.source !== 'employer' || row.status !== 'open') return row;
   if (old && old.status === 'open') return row;
   const owner = tables.profiles!.find((p) => p.id === row.posted_by);
   if (!owner || owner.role !== 'employer' || owner.employer_status !== 'verified') {
@@ -422,15 +480,28 @@ function employerOpenRules(old: Row | null, row: Row, statusWritten: boolean): R
   return next;
 }
 
-// a new row: the table's defaults, the triggers, then the checks
+// jobs_new_employer_listing (step 8b): a NEW employer listing starts as a draft or waiting for
+// review, with version 1 and the review columns empty, whatever was sent. Gives back the row, or an error
+function newEmployerListing(row: Row): Row | DbError {
+  if (row.source !== 'employer') return row;
+  if (row.status !== 'draft' && row.status !== 'pending') return refused('A new employer listing starts as a draft or waiting for review');
+  return {
+    ...row, version: 1, approved_version: null, approved_at: null, reviewed_at: null, reviewed_by: null, review_note: null,
+    submitted_at: row.status === 'pending' ? now() : null,
+  };
+}
+
+// a new row: the table's defaults, the triggers (in the real database's order: by name), then the checks
 function newRow(table: string, fields: Row): Row | DbError {
   if (table === 'admin_actions' && 'id' in fields) return dbError(400, '428C9', 'cannot insert a non-DEFAULT value into column "id"');
   let row: Row = { ...(DEFAULTS[table]?.() ?? {}), ...fields };
   if (table === 'profiles') row = keepEmployerStatus(null, row);
   if (table === 'jobs') {
-    const opened = employerOpenRules(null, row, true);
+    const opened = employerOpenRules(null, row);
     if (isError(opened)) return opened;
-    row = opened;
+    const started = newEmployerListing(opened);
+    if (isError(started)) return started;
+    row = started;
   }
   return checkRow(table, row) ?? row;
 }
@@ -438,14 +509,33 @@ function newRow(table: string, fields: Row): Row | DbError {
 // a changed row: the old row with the changes, the triggers, then the checks
 function changedRow(table: string, old: Row, changes: Row): Row | DbError {
   let row: Row = { ...old, ...changes };
-  if (table === 'profiles') row = keepEmployerStatus(old, row);
+  if (table === 'profiles') {
+    const problem = profileChangeProblem(old, row);
+    if (problem) return problem;
+    row = keepEmployerStatus(old, row);
+  }
+  if (table === 'employer_profiles') row = countCompanyEdits(old, row);
   if (table === 'jobs' && row.source === 'employer') {
     row = countEmployerEdits(old, row);
-    const opened = employerOpenRules(old, row, 'status' in changes);
+    const opened = employerOpenRules(old, row);
     if (isError(opened)) return opened;
     row = opened;
   }
   return checkRow(table, row) ?? row;
+}
+
+// what happens after rows are saved: the AFTER triggers (profiles_count_company_name)
+function afterSaved(table: string, changed: { old: Row; row: Row }[]) {
+  if (table === 'profiles') for (const { old, row } of changed) afterProfileSaved(old, row);
+  if (table !== 'jobs') return;
+  for (const { old, row } of changed) {
+    if (row.source !== 'employer' || old.status !== row.status || row.reviewed_by == null || old.reviewed_at === row.reviewed_at) continue;
+    const owner = tables.profiles!.find((profile) => profile.id === row.posted_by);
+    addRow('admin_actions', {
+      admin_id: row.reviewed_by, action: 'job-edited', employer_id: row.posted_by,
+      employer_email: owner?.email ?? null, job_id: row.id, job_version: row.version, label: row.title,
+    });
+  }
 }
 const isError = (value: Row | DbError): value is DbError =>
   typeof value.status === 'number' && typeof value.code === 'string' && typeof value.message === 'string' && Object.keys(value).length === 3;
@@ -460,8 +550,14 @@ function clash(table: string, row: Row, others: Row[]): DbError | null {
 
 // takes rows out of a table, then does what each foreign key says to the rows that point at them:
 // deletes them too ("on delete cascade") or empties the column ("on delete set null")
-function removeRows(table: string, doomed: Row[]) {
+export function removeRows(table: string, doomed: Row[]) {
   if (doomed.length === 0) return;
+  // jobs_clear_tracker_links (step 8c): an employer listing's link comes off students' trackers
+  // BEFORE it's deleted (matched by job_id, which "on delete set null" empties just below)
+  if (table === 'jobs' && tables.applications) {
+    const employerIds = new Set(doomed.filter((row) => row.source === 'employer').map((row) => row.id));
+    for (const card of tables.applications) if (employerIds.has(card.job_id) && card.link != null) card.link = null;
+  }
   tables[table] = (tables[table] ?? []).filter((row) => !doomed.includes(row));
   const ids = new Set(doomed.map((row) => row.id));
   for (const [child, column, parent, onDelete] of REFERENCES) {
@@ -724,6 +820,7 @@ function handleRest(req: http.IncomingMessage, res: http.ServerResponse, table: 
     // only save once every row passed the rules (like a real transaction)
     for (const { old, row } of changed) rows[rows.indexOf(old)] = row;
     rows.push(...added);
+    afterSaved(table, changed);
     return wantsRows ? answer(201, [...changed.map((c) => c.row), ...added]) : send(res, 201, undefined);
   }
 
@@ -740,6 +837,7 @@ function handleRest(req: http.IncomingMessage, res: http.ServerResponse, table: 
     }
     // only save once every row passed the rules (like a real transaction)
     for (const { old, row } of changed) rows[rows.indexOf(old)] = row;
+    afterSaved(table, changed);
     // something else changes right after this update (afterNextWrite), before the route goes on
     const hook = afterNextWrite[table] as (() => void) | undefined;
     if (hook) {

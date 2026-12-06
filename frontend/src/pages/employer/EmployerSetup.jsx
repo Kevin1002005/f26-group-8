@@ -16,9 +16,14 @@
 //   "Before you switch"   only for a student account that already uses the
 //                         student pages: they go away for an employer account
 //   "Your organization"   the name and the checkbox
-//   "You're set up"       what happens next, and a link to the company profile
 //   A high school account can't become an employer account (many students are
 //   under 18, and employers must be adults), so it gets an explanation instead.
+// Once it works, the page goes straight to /employer, where the banner at the
+// top says we're checking the organization (decision D11 in
+// docs/employer-portal/20-decisions-v2.md). There used to be a "You're set up"
+// screen in between, but it only repeated what the banner says.
+// The top row has Log out, so someone who logged in with the wrong account
+// (like the wrong Google account) isn't stuck here.
 // The styles for this page are in index.css, under "Employer pages: setup".
 
 // useState remembers what's typed and which screen shows. useRef and useEffect
@@ -37,8 +42,11 @@ import { becomeEmployer, rememberSignupChoice, useMyAccount } from '../../data/m
 import { useMyProfile } from '../../data/profile.js';
 // The most letters the name can have (data/employer-company.js)
 import { companyMost } from '../../data/employer-company.js';
-// Whose account it is, read before waiting for the server (login-status.js)
-import { loggedInId } from '../../login-status.js';
+// Whose account it is, read before waiting for the server, and logging out
+// (login-status.js)
+import { loggedInId, markLoggedOut } from '../../login-status.js';
+// The logged-in person's email, for "Logged in as ..." in the top row (use-current-user.js)
+import { useCurrentUser } from '../../use-current-user.js';
 
 // ---------- The rules ----------
 // Shown above the checkbox, so everyone reads them before agreeing
@@ -53,15 +61,11 @@ function EmployerSetup() {
     const navigate = useNavigate();
     const account = useMyAccount();
     const profile = useMyProfile();
+    const me = useCurrentUser();
 
     // true once a student who already uses the student pages pressed
     // "Switch to an employer account" on the "Before you switch" screen
     const [warningAccepted, setWarningAccepted] = useState(false);
-    // The organization's name once it's set up. While it's '' the setup isn't
-    // done; once it has a name, the "You're set up" screen shows.
-    // doneAgain: true when it was "Ask us to check again" (the words differ a little)
-    const [doneName, setDoneName] = useState('');
-    const [doneAgain, setDoneAgain] = useState(false);
     // What's typed in the name box. null means "nothing typed yet", so the box
     // shows the name the account already has (when asking us to check again)
     const [typedName, setTypedName] = useState(null);
@@ -71,7 +75,8 @@ function EmployerSetup() {
     const [errors, setErrors] = useState({});
     // A message that isn't about one box ("You already asked today", ...)
     const [message, setMessage] = useState('');
-    // true while the server is setting it up, so the button can't be pressed twice
+    // true while the server is setting it up, so the button can't be pressed
+    // twice. (After it worked it stays true: the page is on its way to /employer)
     const [sending, setSending] = useState(false);
 
     // Which kind of account, and is it asking us to check again?
@@ -82,9 +87,7 @@ function EmployerSetup() {
 
     // Which screen shows. (Worked out on every redraw from what we know)
     let screen = 'form';
-    if (doneName) {
-        screen = 'done';
-    } else if (!isEmployer && profile.state === 'loading' && !profile.known) {
+    if (!isEmployer && profile.state === 'loading' && !profile.known) {
         // Waiting to hear if this account already uses the student pages
         screen = 'checking';
     } else if (!isEmployer && profile.data.level === 'high-school') {
@@ -109,9 +112,10 @@ function EmployerSetup() {
 
     // An employer that's already set up (and not asking us to check again) has
     // nothing to do here: go to the employer pages. (Not while the setup is being
-    // sent, or after it just finished: the account turns into an employer account
-    // a moment before "You're set up" shows, and that's the last screen)
-    if (isEmployer && !askingAgain && !doneName && !sending) {
+    // sent or just worked: the account turns into an employer account a moment
+    // before handleSubmit goes to /employer itself, and that one also asks for
+    // the focus on the next page's heading, see handleSubmit)
+    if (isEmployer && !askingAgain && !sending) {
         return <Navigate to="/employer" replace />;
     }
 
@@ -146,10 +150,20 @@ function EmployerSetup() {
         // whose: read now, before waiting for the server
         const accountId = loggedInId();
         try {
-            const saved = await becomeEmployer(name, agreed, accountId);
-            // It worked: show "You're set up"
-            setDoneAgain(askingAgain);
-            setDoneName(saved.company_name || name);
+            await becomeEmployer(name, agreed, accountId);
+            // It worked: go straight to the employer pages, where the banner at
+            // the top says we're checking the organization (decision D11).
+            // "replace" swaps this page out of the browser's history, so Back
+            // doesn't open a setup that's already done.
+            // focusHeading asks App.jsx (PageChange) to put the keyboard focus on
+            // that page's <h1>. It does that on most page changes anyway, but not
+            // when this page was the first one of the visit (it thinks a
+            // "replace" right after the first page is still that page), and the
+            // button that had the focus is gone, so the focus would be lost (WCAG).
+            // "return": sending stays true, so the button can't be pressed again
+            // while the page changes
+            navigate('/employer', { replace: true, state: { focusHeading: true } });
+            return;
         } catch (error) {
             // The server said which box was wrong: put its message there
             const field = error.body?.field;
@@ -174,10 +188,13 @@ function EmployerSetup() {
         setSending(false);
     }
 
-    // "Keep using ScoutSearch as a student": for someone who picked Employer
-    // on Sign up by mistake, or pressed "Hiring instead?" and changed their mind.
-    // It saves "student" as the Sign up choice (so the site stops sending you
-    // here), then goes to the student welcome guide, or Opportunities if it's done
+    // "Keep using ScoutSearch as a student" (on the form) and "Keep my student
+    // account" (on "Before you switch"): for someone who picked Employer on Sign
+    // up by mistake, pressed "Hiring instead?" and changed their mind, or decided
+    // to keep their student pages after all.
+    // It saves "student" as the Sign up choice. That matters: while the choice
+    // says "employer", Log in and /home keep sending you back to this page.
+    // Then it goes to the student welcome guide, or Opportunities if it's done
     async function handleStayStudent() {
         setMessage('');
         const saved = await rememberSignupChoice('student');
@@ -189,15 +206,38 @@ function EmployerSetup() {
         navigate(guideDone ? '/discovery' : '/welcome', { replace: true });
     }
 
+    // "Log out" in the top row: the same as Log out in the top bar's account menu
+    // (AccountMenu.jsx). It forgets the login (and this browser's copies of your
+    // things), and only THEN opens Log in, so Log in doesn't find the old login
+    // and send you straight back. "replace": the login guard (RequireLogin.jsx)
+    // notices the log out too and opens Log in first, and this keeps Back from
+    // showing Log in twice
+    async function handleLogOut() {
+        await markLoggedOut();
+        navigate('/login', { replace: true });
+    }
+
     return (
         <>
             {/* The name on the browser tab (WCAG) */}
             <title>Set up your employer account | ScoutSearch</title>
 
-            {/* The top row: the logo. It isn't a link, like on the student welcome
-                guide: this page is the first thing to finish */}
+            {/* The top row: the logo, then which account is logged in and Log out.
+                The logo isn't a link, like on the student welcome guide: this
+                page is the first thing to finish. The full top bar (NavBar) isn't
+                here either: for someone who picked Employer on Sign up, its
+                student links would only lead back to this page */}
             <header className="employer-setup-top">
                 <SiteLogo />
+                <div className="employer-setup-account">
+                    {/* The email, so someone who logged in with the wrong account
+                        (like the wrong Google account) can see it.
+                        "me.email && (...)": only if we know it */}
+                    {me.email && <p className="employer-setup-who">Logged in as {me.email}</p>}
+                    <button type="button" className="employer-setup-logout" onClick={handleLogOut}>
+                        Log out
+                    </button>
+                </div>
             </header>
 
             <main className="employer-setup-page">
@@ -259,11 +299,26 @@ function EmployerSetup() {
                                 Want a copy of what you saved first? Use "Download my data" in{' '}
                                 <Link to="/settings#privacy">Settings</Link>.
                             </p>
+                            {/* Why "Keep my student account" didn't work, if it didn't.
+                                role="status" reads it out when it appears (WCAG) */}
+                            <p role="status" className="employer-setup-message">{message}</p>
                             <div className="employer-setup-buttons">
-                                <button type="button" className="employer-main-button" onClick={() => setWarningAccepted(true)}>
+                                <button
+                                    type="button"
+                                    className="employer-main-button"
+                                    onClick={() => {
+                                        setMessage('');
+                                        setWarningAccepted(true);
+                                    }}
+                                >
                                     Switch to an employer account
                                 </button>
-                                <Link to="/discovery" className="employer-other-button">Keep my student account</Link>
+                                {/* A button, not a plain link to Opportunities: it also saves
+                                    "student" as the Sign up choice (handleStayStudent), or
+                                    every later Log in would open this page again */}
+                                <button type="button" className="employer-other-button" onClick={handleStayStudent}>
+                                    Keep my student account
+                                </button>
                             </div>
                         </section>
                     )}
@@ -379,28 +434,6 @@ function EmployerSetup() {
                                     )}
                                 </div>
                             </form>
-                        </section>
-                    )}
-
-                    {/* ----- "You're set up" ----- */}
-                    {screen === 'done' && (
-                        <section className="employer-setup-step" aria-labelledby="employer-setup-step-title">
-                            <h2 id="employer-setup-step-title" className="employer-setup-step-title" ref={headingRef} tabIndex={-1}>
-                                {doneAgain ? "We'll check again" : "You're set up"}
-                            </h2>
-                            <p className="employer-setup-text">
-                                We're checking <strong>{doneName}</strong> now. It usually takes 2 school days. The top of
-                                your employer pages always says where it stands.
-                            </p>
-                            <p className="employer-setup-text">
-                                {doneAgain ? 'You can still change' : 'Next, fill in'} your company profile: it's what
-                                our team checks, and students see parts of it next to your listings. Posting
-                                opportunities comes in the next update.
-                            </p>
-                            <div className="employer-setup-buttons">
-                                <Link to="/employer/company" className="employer-main-button">Fill in your company profile</Link>
-                                <Link to="/employer" className="employer-other-button">Go to my company</Link>
-                            </div>
                         </section>
                     )}
                 </div>

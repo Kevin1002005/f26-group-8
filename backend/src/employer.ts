@@ -11,22 +11,33 @@
 //                                      headquarters?, contact_name?, business_email?, contact_phone? }
 //
 // company = { company_name, website, industry, description, company_size, headquarters,
-//             contact_name, business_email, contact_phone, attested_at, updated_at }
-// (every one null until it's filled in). The listing routes come here in later packages (P5, P8).
+//             contact_name, business_email, contact_phone, attested_at, updated_at, version }
+// (every one null until it's filled in). version goes up by one every time the company profile
+// (or the name) changes, counted by the database (employer-portal.sql step 2b): an admin's verify
+// sends the version they read, so nobody verifies words they didn't see. It's read only: PUT never
+// takes it. The listing routes below only read and update the signed-in owner’s listings.
 //
 // What each kind of employer account may do here (employer_status, decision D10):
 //   awaiting, rejected   read and change the company profile (a rejected one fixes it, then asks
 //                        again with POST /api/auth/employer-request)
-//   verified             the same, except the name, website and About an admin checked: changing
-//                        those -> 409 "Ask us to change it" (an admin changes them)
+//   verified             the same, except the name, website, About and headquarters an admin
+//                        checked: changing those -> 409 "Ask us to change it" (an admin changes them)
 //   suspended            read only: PUT -> 403
 //
 // Errors: 400 { error, field } names the box that's wrong, in plain words; 401 not logged in;
 // 403 not an employer account, or a suspended one; 409 a box that's locked after verification.
 import express from 'express';
+import type { Request, Response, NextFunction } from 'express';
 import { supabase } from './db.js';
 import { authenticateToken, requireRole } from './middleware.js';
-import { MOST_COMPANY_LETTERS, brokenText, contactDetailsProblem, letters, manyLines, oneLine } from './listing-rules.js';
+import {
+  LISTING_FIELDS, MOST_ACTIVE_JOBS_PER_EMPLOYER, MOST_COMPANY_LETTERS, MOST_JOBS_PER_EMPLOYER,
+  MOST_WAITING_BEFORE_VERIFIED, REVIEWED_FIELDS, brokenText, changedFields, contactDetailsProblem,
+  letters, listingReadyProblem, manyLines, oneLine, pickListingFields, readListingFields, today,
+} from './listing-rules.js';
+import { forgetOpenJobs } from './jobs.js';
+import { readApplyPresses } from './apply-presses.js';
+import { HOUR, limit } from './rate-limit.js';
 
 const router = express.Router();
 
@@ -37,9 +48,9 @@ router.use(authenticateToken, requireRole('employer'));
 
 // ---------- the company profile ----------
 
-// the employer_profiles columns we read and send back (backend/sql/employer-portal.sql step 2).
-// employer_id and created_at stay out: the page doesn't need them
-const COMPANY_COLUMNS = 'website, industry, description, company_size, headquarters, contact_name, business_email, contact_phone, attested_at, updated_at';
+// the employer_profiles columns we read and send back (backend/sql/employer-portal.sql steps 2 and
+// 2b). employer_id and created_at stay out: the page doesn't need them
+const COMPANY_COLUMNS = 'website, industry, description, company_size, headquarters, contact_name, business_email, contact_phone, attested_at, updated_at, version';
 // what a company profile looks like when nothing has been saved yet
 const EMPTY_COMPANY: Record<string, null> = Object.fromEntries(COMPANY_COLUMNS.split(', ').map((column) => [column, null]));
 
@@ -61,8 +72,9 @@ const LABELS: Record<string, string> = {
 const SHOWN_TO_STUDENTS = ['industry', 'description', 'headquarters'];
 
 // the boxes an admin checked when verifying: once verified, only an admin changes them (decision
-// D12, and the security review: the About text is shown to students as checked by ScoutSearch)
-const LOCKED_ONCE_VERIFIED = ['company_name', 'website', 'description'];
+// D12, and the security reviews: the About text and the headquarters are shown to students next to
+// "Verified employer", so they have to stay what ScoutSearch checked)
+const LOCKED_ONCE_VERIFIED = ['company_name', 'website', 'description', 'headquarters'];
 
 type Problem = { problem: string; field: string };
 
@@ -195,8 +207,8 @@ function readCompanyFields(body: unknown): { companyName: string | undefined; fi
   return { companyName, fields };
 }
 
-// what a company profile row looks like (COMPANY_COLUMNS)
-type CompanyRow = Record<string, string | null>;
+// what a company profile row looks like (COMPANY_COLUMNS: text, except version, a number)
+type CompanyRow = Record<string, string | number | null>;
 // the profile's own columns this file reads
 type AccountRow = { company_name: string | null; employer_status: string | null; employer_note: string | null };
 
@@ -255,7 +267,8 @@ router.put('/company', async (req, res) => {
   // the locked boxes this save would change (null and "" are both "empty")
   const changedLocked = LOCKED_ONCE_VERIFIED.filter((key) => (changes[key] ?? null) !== (before.company[key] ?? null));
 
-  // once verified, the name, website and About are what an admin checked: an admin changes them
+  // once verified, the name, website, About and headquarters are what an admin checked: an admin
+  // changes them
   if (before.account.employer_status === 'verified' && changedLocked.length > 0) {
     const field = changedLocked[0]!;
     return res.status(409).json({
@@ -301,9 +314,239 @@ router.put('/company', async (req, res) => {
     return res.status(500).json({ error: 'Database error' });
   }
 
-  // (no job cache to clear: Opportunities doesn't show the company profile yet. When it does
-  // (package P10), saving here has to call forgetOpenJobs() too)
+  forgetOpenJobs();
   res.json({ company: { company_name: still.company_name, ...(saved as CompanyRow) } });
+});
+
+
+// ---------- the employer's listings ----------
+
+type Listing = Record<string, unknown> & {
+  id: string;
+  status: string;
+  version: number;
+  deadline: string | null;
+  approved_at: string | null;
+};
+
+const EMPLOYER_JOB_COLUMNS = [
+  'id', 'organization', ...LISTING_FIELDS, 'status', 'version', 'approved_version', 'approved_copy',
+  'submitted_at', 'edited_at', 'approved_at', 'posted_at', 'review_note', 'created_at',
+].join(', ');
+const LISTING_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const ACTIVE = ['pending', 'open', 'paused'];
+const NINETY_DAYS = 90 * 24 * HOUR;
+const WRITE_CONFLICT = { error: 'This listing or account changed. Reload and try again.' };
+
+function ownedListings(me: string) {
+  return supabase.from('jobs').select(EMPLOYER_JOB_COLUMNS).eq('source', 'employer').eq('posted_by', me);
+}
+
+function showListing(row: Listing) {
+  const { approved_copy: copy, ...job } = row;
+  const changes = changedFields(row, copy);
+  return {
+    ...job,
+    changed_fields: changes,
+    review_state: row.status,
+  };
+}
+
+function listingFailure(res: Response, error: { code?: string }, context: string) {
+  // A simultaneous moderation action, owner write or database check can refuse an otherwise valid
+  // request. The client can reload without seeing database internals.
+  if (['23514', '55P03', '40P01'].includes(error.code ?? '')) {
+    return res.status(409).json(WRITE_CONFLICT);
+  }
+  console.error(context, error);
+  return res.status(500).json({ error: 'Database error' });
+}
+
+async function readOwnedListing(req: Request, res: Response): Promise<Listing | undefined> {
+  const id = String(req.params.id);
+  if (!LISTING_ID.test(id)) {
+    res.status(404).json({ error: 'Listing not found' });
+    return;
+  }
+  const { data, error } = await ownedListings(req.user!.id).eq('id', id).maybeSingle();
+  if (error) {
+    listingFailure(res, error, 'own listing lookup failed:');
+    return;
+  }
+  if (!data) {
+    res.status(404).json({ error: 'Listing not found' });
+    return;
+  }
+  return data as unknown as Listing;
+}
+
+router.get('/apply-presses', readApplyPresses);
+
+router.get('/jobs', async (req, res) => {
+  const { data, error } = await ownedListings(req.user!.id).order('created_at', { ascending: false });
+  if (error) return listingFailure(res, error, 'own listings lookup failed:');
+  return res.json({
+    jobs: (data as unknown as Listing[]).map(showListing),
+    employer_status: req.employerStatus,
+  });
+});
+
+router.get('/jobs/:id', async (req, res) => {
+  const row = await readOwnedListing(req, res);
+  if (row) res.json({ job: showListing(row) });
+});
+
+function mayWriteListing(req: Request, res: Response, next: NextFunction) {
+  if (!['awaiting', 'verified'].includes(req.employerStatus ?? '')) {
+    return res.status(403).json({ error: "Your employer account can't change listings right now." });
+  }
+  if (!limit(`listing-write:${req.user!.id}`, 60, HOUR)) {
+    return res.status(429).json({ error: 'Too many listing changes. Try again in an hour.' });
+  }
+  next();
+}
+
+async function checkListingCap(req: Request, res: Response, addingDraft: boolean) {
+  const me = req.user!.id;
+  let query = supabase.from('jobs').select('id', { count: 'exact', head: true })
+    .eq('source', 'employer').eq('posted_by', me);
+  let max = MOST_JOBS_PER_EMPLOYER;
+  let message = `You have reached the ${max}-listing limit.`;
+  if (!addingDraft && req.employerStatus === 'awaiting') {
+    max = MOST_WAITING_BEFORE_VERIFIED;
+    query = query.eq('status', 'pending');
+    message = `You already have ${max} of ${max} listings waiting for review. You can still save drafts.`;
+  } else if (!addingDraft) {
+    max = MOST_ACTIVE_JOBS_PER_EMPLOYER;
+    query = query.in('status', ACTIVE);
+    message = `You have reached the ${max} active listing limit. Close a listing and try again.`;
+  }
+  const { count, error } = await query;
+  if (error) {
+    listingFailure(res, error, 'listing count lookup failed:');
+    return false;
+  }
+  if ((count ?? 0) >= max) {
+    res.status(409).json({ error: message });
+    return false;
+  }
+  return true;
+}
+
+async function saveDraft(req: Request, res: Response, fields: Record<string, unknown>) {
+  if (!(await checkListingCap(req, res, true))) return;
+  const me = req.user!.id;
+  const { data: owner, error: ownerError } = await supabase.from('profiles')
+    .select('company_name, employer_status').eq('id', me).eq('role', 'employer').maybeSingle();
+  if (ownerError) return listingFailure(res, ownerError, 'listing company lookup failed:');
+  if (!owner || !['verified', 'awaiting'].includes(owner.employer_status)) {
+    return res.status(409).json(WRITE_CONFLICT);
+  }
+  if (!owner.company_name) return res.status(409).json({ error: 'Add your company name before saving a listing.' });
+  const { data, error } = await supabase.from('jobs').insert({
+    ...fields,
+    organization: owner.company_name,
+    source: 'employer',
+    posted_by: me,
+    status: 'draft',
+    external_id: null,
+  }).select(EMPLOYER_JOB_COLUMNS).single();
+  if (error) return listingFailure(res, error, 'draft save failed:');
+  return res.status(201).json({ job: showListing(data as unknown as Listing) });
+}
+
+router.post('/jobs', mayWriteListing, (req, res) => {
+  const checked = readListingFields(req.body, null);
+  if ('problem' in checked) return res.status(400).json({ error: checked.problem, field: checked.field });
+  return saveDraft(req, res, checked.fields);
+});
+
+router.post('/jobs/:id/copy', mayWriteListing, async (req, res) => {
+  const row = await readOwnedListing(req, res);
+  if (row) return saveDraft(req, res, { ...pickListingFields(row), deadline: null });
+});
+
+// The compare-and-save includes the fields that don't increment version. This makes a concurrent
+// status or deadline change visible instead of overwriting it with an answer based on stale data.
+async function updateListing(req: Request, res: Response, row: Listing, fields: Record<string, unknown>) {
+  let query = supabase.from('jobs').update(fields)
+    .eq('id', row.id).eq('posted_by', req.user!.id).eq('source', 'employer')
+    .eq('version', row.version).eq('status', row.status);
+  query = row.deadline == null ? query.is('deadline', null) : query.eq('deadline', row.deadline);
+  const { data, error } = await query.select(EMPLOYER_JOB_COLUMNS).maybeSingle();
+  if (error) return listingFailure(res, error, 'listing update failed:');
+  if (!data) return res.status(409).json(WRITE_CONFLICT);
+  forgetOpenJobs();
+  return res.json({ job: showListing(data as unknown as Listing), sent_for_review: fields.status === 'pending' });
+}
+
+router.patch('/jobs/:id', mayWriteListing, async (req, res) => {
+  const row = await readOwnedListing(req, res);
+  if (!row) return;
+  if (row.status === 'closed') return res.status(409).json({ error: 'Reopen this listing or post it again to edit it.' });
+  if (req.body?.version !== undefined && req.body.version !== row.version) return res.status(409).json(WRITE_CONFLICT);
+  const checked = readListingFields(req.body, row);
+  if ('problem' in checked) return res.status(400).json({ error: checked.problem, field: checked.field });
+  const changed = changedFields({ ...row, ...checked.fields }, row);
+  const deadlineChanged = Object.hasOwn(checked.fields, 'deadline') && checked.fields.deadline !== row.deadline;
+  if (!changed.length && !deadlineChanged) return res.json({ job: showListing(row), sent_for_review: false });
+  const needsReview = changed.some((field) => REVIEWED_FIELDS.includes(field)) && ['open', 'paused'].includes(row.status);
+  const fields = { ...checked.fields };
+  if (needsReview) fields.status = 'pending';
+  if (needsReview || row.status === 'pending') fields.submitted_at = new Date().toISOString();
+  return updateListing(req, res, row, fields);
+});
+
+router.post('/jobs/:id/submit', mayWriteListing, async (req, res) => {
+  const row = await readOwnedListing(req, res);
+  if (!row) return;
+  if (!['draft', 'rejected'].includes(row.status)) return res.status(409).json({ error: "This listing can't be submitted from its current status." });
+  if (req.body?.version !== undefined && req.body.version !== row.version) return res.status(409).json(WRITE_CONFLICT);
+  const problem = listingReadyProblem(row);
+  if (problem) return res.status(400).json({ error: problem.problem, field: problem.field });
+  if (!(await checkListingCap(req, res, false))) return;
+  return updateListing(req, res, row, { status: 'pending', submitted_at: new Date().toISOString() });
+});
+
+const STATUS_ACTIONS: Record<string, { from: string[]; unchanged?: string; to: string }> = {
+  pause: { from: ['open'], unchanged: 'paused', to: 'paused' },
+  close: { from: ['open', 'paused'], unchanged: 'closed', to: 'closed' },
+  resume: { from: ['paused'], to: 'open' },
+  reopen: { from: ['closed'], to: 'open' },
+};
+for (const [action, rule] of Object.entries(STATUS_ACTIONS)) {
+  router.post(`/jobs/:id/${action}`, mayWriteListing, async (req, res) => {
+    if (req.employerStatus !== 'verified') return res.status(403).json({ error: 'Your company must be verified first.' });
+    const row = await readOwnedListing(req, res);
+    if (!row) return;
+    if (row.status === rule.unchanged) return res.json({ job: showListing(row), sent_for_review: false });
+    if (!rule.from.includes(row.status)) return res.status(409).json({ error: "This action isn't available for the listing's current status." });
+    if (rule.to !== 'open') return updateListing(req, res, row, { status: rule.to });
+    if (row.deadline && row.deadline < today()) {
+      return res.status(400).json({ error: 'The deadline has passed. Post a new draft with an updated deadline.', field: 'deadline' });
+    }
+    if (row.status === 'closed' && !(await checkListingCap(req, res, false))) return;
+    const approved = row.approved_at && Date.parse(row.approved_at) >= Date.now() - NINETY_DAYS
+      && row.approved_version === row.version;
+    const fields = approved ? { status: 'open' } : { status: 'pending', submitted_at: new Date().toISOString() };
+    return updateListing(req, res, row, fields);
+  });
+}
+
+router.delete('/jobs/:id', mayWriteListing, async (req, res) => {
+  const row = await readOwnedListing(req, res);
+  if (!row) return;
+  if (row.approved_at || !['draft', 'pending', 'rejected'].includes(row.status)) {
+    return res.status(409).json({ error: 'Close this listing instead. Only listings that have never been approved can be deleted.' });
+  }
+  const { data, error } = await supabase.from('jobs').delete()
+    .eq('id', row.id).eq('posted_by', req.user!.id).eq('source', 'employer')
+    .eq('version', row.version).eq('status', row.status).is('approved_at', null)
+    .select('id').maybeSingle();
+  if (error) return listingFailure(res, error, 'draft delete failed:');
+  if (!data) return res.status(409).json(WRITE_CONFLICT);
+  forgetOpenJobs();
+  return res.status(204).end();
 });
 
 export default router;

@@ -9,7 +9,7 @@
 // later admin.ts. See the note above GET /:id at the bottom of this file)
 import express from 'express';
 import { supabase } from './db.js';
-import { authenticateToken } from './middleware.js';
+import { authenticateToken, requireRole } from './middleware.js';
 // the values a job's type, level and setting can have, and today's date in Boston (listing-rules.ts
 // keeps them, so the filters here and the employer's listing form check the same lists)
 import { TYPES, LEVELS, SETTINGS, today } from './listing-rules.js';
@@ -39,6 +39,26 @@ const router = express.Router();
 export const PUBLIC_JOB_COLUMNS =
   'id, title, organization, type, level, location, setting, paid, pay_text, deadline, ' +
   'description, requirements, apply_url, created_at, posted_at, source, status';
+
+// Only the new student-visible listing fields. Review metadata and account IDs
+// stay private, and a server deployed before the SQL file still lists old jobs.
+const PUBLIC_EMPLOYER_DETAILS = [
+  'department', 'responsibilities', 'skills', 'employment_type', 'start_date',
+  'end_date', 'pay_min', 'pay_max', 'pay_period', 'benefits', 'coop_term',
+  'duration_weeks', 'eligible_majors', 'eligible_years', 'min_age',
+  'min_experience_years', 'schedule', 'apply_instructions', 'required_documents',
+];
+
+async function publicJobsWith<T extends { error: { code: string; message: string } | null }>(
+  load: (columns: string) => PromiseLike<T>,
+): Promise<T> {
+  const expanded = await load(PUBLIC_JOB_COLUMNS + ', ' + PUBLIC_EMPLOYER_DETAILS.join(', '));
+  const error = expanded.error;
+  if (error?.code === '42703' && PUBLIC_EMPLOYER_DETAILS.some((field) => error.message.includes(field))) {
+    return load(PUBLIC_JOB_COLUMNS);
+  }
+  return expanded;
+}
 
 const PAGE_SIZE = 50;
 
@@ -102,43 +122,45 @@ router.get('/', async (req, res) => {
   const cleaned = qText.normalize('NFC').replace(/[^\p{L}\p{M}\p{N}\s-]/gu, '').replace(/\s+/g, ' ').trim();
   const q = Array.from(cleaned).slice(0, 100).join('');
 
-  let query = supabase
-    .from('jobs')
-    .select(PUBLIC_JOB_COLUMNS)
-    // pending jobs wait for an admin, closed ones are gone: only open jobs are listed
-    .eq('status', 'open')
-    // hide past deadlines: keep jobs with no deadline, or one that's today or later
-    .or(`deadline.is.null,deadline.gte.${today()}`);
+  const { data: jobs, error } = await publicJobsWith((columns) => {
+    let query = supabase
+      .from('jobs')
+      .select(columns)
+      // pending jobs wait for an admin, closed ones are gone: only open jobs are listed
+      .eq('status', 'open')
+      // hide past deadlines: keep jobs with no deadline, or one that's today or later
+      .or(`deadline.is.null,deadline.gte.${today()}`);
 
-  if (type) query = query.eq('type', type);
-  if (setting) query = query.eq('setting', setting);
-  // paid=false means "says it's unpaid". jobs that don't say (null) match neither
-  if (paid) query = query.eq('paid', paid === 'true');
+    if (type) query = query.eq('type', type);
+    if (setting) query = query.eq('setting', setting);
+    // paid=false means "says it's unpaid". jobs that don't say (null) match neither
+    if (paid) query = query.eq('paid', paid === 'true');
 
-  if (level) {
-    // a job marked 'both' fits high schoolers AND college students, so it shows up for either
-    query = level === 'both'
-      ? query.eq('level', 'both')
-      : query.in('level', [level, 'both']);
-  }
+    if (level) {
+      // a job marked 'both' fits high schoolers AND college students, so it shows up for either
+      query = level === 'both'
+        ? query.eq('level', 'both')
+        : query.in('level', [level, 'both']);
+    }
 
-  if (q) {
-    // the search word anywhere in the title or the company name, ignoring upper/lower case
-    query = query.or(`title.ilike.%${q}%,organization.ilike.%${q}%`);
-  }
+    if (q) {
+      // the search word anywhere in the title or the company name, ignoring upper/lower case
+      query = query.or(`title.ilike.%${q}%,organization.ilike.%${q}%`);
+    }
 
-  const from = (page - 1) * PAGE_SIZE;
-  const { data: jobs, error } = await query
-    // newest first, by when the company posted it (posted_at, jobs.sql step 6). Jobs whose
-    // site didn't say go after the ones that did, newest found first. every job saved by the
-    // same import has the exact same created_at, so id breaks the last tie. without it, the
-    // order among them could change between requests, and the same job could show up on
-    // page 1 AND page 2.
-    .order('posted_at', { ascending: false, nullsFirst: false })
-    .order('created_at', { ascending: false })
-    .order('id')
-    // range counts from 0 and includes both ends: page 1 = rows 0 to 49
-    .range(from, from + PAGE_SIZE - 1);
+    const from = (page - 1) * PAGE_SIZE;
+    return query
+      // newest first, by when the company posted it (posted_at, jobs.sql step 6). Jobs whose
+      // site didn't say go after the ones that did, newest found first. every job saved by the
+      // same import has the exact same created_at, so id breaks the last tie. without it, the
+      // order among them could change between requests, and the same job could show up on
+      // page 1 AND page 2.
+      .order('posted_at', { ascending: false, nullsFirst: false })
+      .order('created_at', { ascending: false })
+      .order('id')
+      // range counts from 0 and includes both ends: page 1 = rows 0 to 49
+      .range(from, from + PAGE_SIZE - 1);
+  });
 
   if (error) {
     console.error('job list failed:', error);
@@ -267,15 +289,15 @@ async function loadOpenJobs(): Promise<OpenJobs | null> {
   const generation = cacheGeneration;
   const jobs: OpenJob[] = [];
   for (let from = 0; from < 20000; from += 1000) {
-    const { data, error } = await supabase
+    const { data, error } = await publicJobsWith((columns) => supabase
       .from('jobs')
-      .select(PUBLIC_JOB_COLUMNS + AI_COLUMN_SETS[aiColumnSet])
+      .select(columns + AI_COLUMN_SETS[aiColumnSet])
       .eq('status', 'open')
       .or(`deadline.is.null,deadline.gte.${today()}`)
       .order('posted_at', { ascending: false, nullsFirst: false })
       .order('created_at', { ascending: false })
       .order('id')
-      .range(from, from + 999);
+      .range(from, from + 999));
     // 42703 = "that column doesn't exist". If it's one of the AI columns, ask again from the
     // start with fewer of them (any other missing column is a real problem, reported below)
     if (error && error.code === '42703' && /ai_/.test(error.message) && aiColumnSet < AI_COLUMN_SETS.length - 1) {
@@ -341,7 +363,7 @@ function cleanBox(value: string, allowed: RegExp, most: number): string {
   return Array.from(value.normalize('NFC').replace(allowed, '').replace(/\s+/g, ' ').trim().toLowerCase()).slice(0, most).join('');
 }
 
-router.get('/for-me', authenticateToken, async (req, res) => {
+router.get('/for-me', authenticateToken, requireRole('student'), async (req, res) => {
   const type = readFilter(req.query.type, TYPES);
   const level = readFilter(req.query.level, LEVELS);
   const setting = readFilter(req.query.setting, SETTINGS);
@@ -449,7 +471,7 @@ router.get('/for-me', authenticateToken, async (req, res) => {
 // -> { jobs: [3 jobs, each with fit and checklist like /for-me's], round, rounds (how many sets of
 //      3 there are), level ('high-school' or 'college'), ignored: why there are none ('level':
 //      high school or college isn't picked yet; 'profile': no major and fewer than 2 skills) or null }
-router.get('/picked', authenticateToken, async (req, res) => {
+router.get('/picked', authenticateToken, requireRole('student'), async (req, res) => {
   const roundText = req.query.round ?? '0';
   if (typeof roundText !== 'string' || !/^\d{1,3}$/.test(roundText)) return res.status(400).json({ error: 'Unknown round' });
   const hide = readCompanies(req.query.hide);
@@ -779,6 +801,18 @@ router.post('/refresh', authenticateToken, async (req, res) => {
 // GET /api/jobs/mine is a plain 404 (tested in routes.test.ts)
 
 
+// Company details are read only when someone opens a listing. The database checks public
+// visibility and returns just the three checked profile fields, with no contact information.
+router.get('/:id/company', async (req, res) => {
+  if (!UUID.test(req.params.id)) return res.status(404).json({ error: 'Job not found' });
+  const { data, error } = await supabase.rpc('public_job_company', { target_job: req.params.id });
+  if (error && !['PGRST202', '42883'].includes(error.code)) {
+    console.error('public company lookup failed:', error);
+    return res.status(500).json({ error: 'Database error' });
+  }
+  return res.json({ company: data ?? null });
+});
+
 // JB3c: GET /api/jobs/:id
 router.get('/:id', async (req, res) => {
   const { id } = req.params;
@@ -790,16 +824,16 @@ router.get('/:id', async (req, res) => {
     return res.status(404).json({ error: 'Job not found' });
   }
 
-  const { data: job, error } = await supabase
+  const { data: job, error } = await publicJobsWith((columns) => supabase
     .from('jobs')
-    .select(PUBLIC_JOB_COLUMNS)
+    .select(columns)
     .eq('id', id)
     // only the statuses a saved link may still reach (job-status.ts): open, paused, closed.
     // Paused and closed jobs are still shown (the frontend can say "this listing is closed"),
     // so a link a student saved doesn't suddenly turn into "not found". Everything else
     // (waiting for an admin, a draft, taken down) is "not found", like a job that never existed
     .in('status', LINKABLE_STATUSES)
-    .maybeSingle();
+    .maybeSingle());
 
   if (error) {
     console.error('job lookup failed:', error);

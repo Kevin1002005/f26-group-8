@@ -1,15 +1,12 @@
 // EmployerLayout.jsx is the frame around every employer page (yoursite.com/employer/...).
 // App.jsx puts each employer page inside it, so they all share:
 //   - the top bar (NavBar)
-//   - a section menu: a column on the left (a row of tabs on phones). It only
-//     lists sections that work today: Getting started, Company profile, and
-//     Account settings. Overview, My listings, Post an opportunity, and
-//     Applicants are added as they're built
-//   - the status banner at the top: where the organization's check stands
-//     (being checked, verified, not verified, or paused), from GET /api/auth/me
-// The page inside changes with the address (<Outlet />, from App.jsx):
-//   /employer           Getting started (GettingStarted below: there's no page file for it yet)
-//   /employer/company   the Company profile (CompanyProfile.jsx)
+//   - a section menu for the Overview, My listings, Post an opportunity,
+//     Applicants, Company profile, and Account settings
+//   - the status banner from GET /api/auth/me
+//   - the page for this address (App.jsx supplies it through useOutlet)
+// Landmarks (WCAG): the top bar and the section menu are each a <nav>, and only
+// the banner and the page are inside <main>, so "jump to main" skips the menus.
 // Only employer accounts get here (RequireLogin.jsx), and the backend checks again.
 // The styles for these pages are in index.css, under "Employer pages: the frame"
 // and "Employer pages: status banner".
@@ -20,7 +17,8 @@
 import { useEffect, useState } from 'react';
 // Link and NavLink go to other pages of our site (NavLink also knows when its
 // page is the one you're on, and adds aria-current="page"). useOutlet gives the
-// page inside this frame, or null on /employer itself
+// page inside this frame
+// (useOutlet can also hand the page inside some extra facts: see headingDescribedBy below)
 import { Link, NavLink, useOutlet } from 'react-router';
 // NavBar is the bar across the top of the page (components/NavBar.jsx)
 import NavBar from '../../components/NavBar.jsx';
@@ -33,9 +31,12 @@ import { accountKey, loggedInId } from '../../login-status.js';
 
 // ---------- The section menu ----------
 // One item per section. "end" means "only the current page when the address is
-// exactly this", so Getting started isn't marked while you're on Company profile
+// exactly this", so Overview isn't marked while you're on Company profile
 const sections = [
-    { to: '/employer', label: 'Getting started', end: true },
+    { to: '/employer', label: 'Overview', end: true },
+    { to: '/employer/listings', label: 'My listings', end: false },
+    { to: '/employer/post', label: 'Post an opportunity', end: true },
+    { to: '/employer/applicants', label: 'Applicants', end: true },
     { to: '/employer/company', label: 'Company profile', end: false },
     // The Settings page (password, light or dark, your data) is the same for everyone
     { to: '/settings', label: 'Account settings', end: false },
@@ -81,6 +82,31 @@ function bigVerifiedBanner(status, verifiedAt, shownBefore) {
     const time = Date.parse(verifiedAt ?? '');
     // 30 days in milliseconds
     return Number.isNaN(time) || Date.now() - time < 30 * 24 * 60 * 60 * 1000;
+}
+
+// The ids of the banner's sentences that every page's <h1> points at with
+// aria-describedby, or undefined. Only for "not verified" and "paused": the
+// reason, and what it means, are things you have to know before anything else.
+// Why: on each new page, App.jsx (PageChange) puts the focus on the page's
+// <h1>, and screen readers carry on reading from there. The banner is ABOVE
+// the <h1>, so without this its reason would be skipped. Screen readers read a
+// focused element's description right after its name, so they say "Getting
+// started, heading. We couldn't verify ... Our team said: ...".
+// (The other way would be to put the banner after the <h1>. But the banner sits
+// in this frame and each page draws its own <h1>, so every page would have to
+// draw the banner itself, or CSS would show it somewhere other than where it's
+// read, and the eyes, the Tab key, and screen readers would go in different
+// orders: WCAG 1.3.2 and 2.4.3)
+// The ids are on the sentences in StatusBanner below
+function bannerDescriptionIds(account) {
+    if (account.employerStatus === 'rejected') {
+        return 'employer-banner-title employer-banner-reason employer-banner-next';
+    }
+    if (account.employerStatus === 'suspended') {
+        // The team's note only has an id when there is one
+        return 'employer-banner-title employer-banner-reason' + (account.employerNote ? ' employer-banner-note' : '');
+    }
+    return undefined;
 }
 
 // ---------- Pieces of the page ----------
@@ -183,13 +209,14 @@ function StatusBanner(props) {
             <section className="employer-banner employer-banner-problem" aria-labelledby="employer-banner-title">
                 <BannerIcon kind="rejected" />
                 <div className="employer-banner-words">
+                    {/* The ids: the page's <h1> points at these sentences (see bannerDescriptionIds) */}
                     <p id="employer-banner-title" className="employer-banner-title">We couldn't verify {company}</p>
-                    <p className="employer-banner-text">
+                    <p id="employer-banner-reason" className="employer-banner-text">
                         {account.employerNote
                             ? 'Our team said: ' + account.employerNote
                             : "Our team couldn't confirm your organization from your company profile."}
                     </p>
-                    <p className="employer-banner-text">Fix your company profile and ask again (once a day at most).</p>
+                    <p id="employer-banner-next" className="employer-banner-text">Fix your company profile and ask again (once a day at most).</p>
                     <div className="employer-banner-actions">
                         <Link to="/employer/company" className="employer-banner-button">Fix your company profile</Link>
                         <Link to="/employer/setup" className="employer-banner-button">Ask us to check again</Link>
@@ -206,12 +233,13 @@ function StatusBanner(props) {
             <section className="employer-banner employer-banner-problem" aria-labelledby="employer-banner-title">
                 <BannerIcon kind="suspended" />
                 <div className="employer-banner-words">
+                    {/* The ids: the page's <h1> points at these sentences (see bannerDescriptionIds) */}
                     <p id="employer-banner-title" className="employer-banner-title">ScoutSearch paused your account</p>
-                    <p className="employer-banner-text">
+                    <p id="employer-banner-reason" className="employer-banner-text">
                         Your listings are hidden from students, and you can't make changes for now.
                     </p>
                     {account.employerNote && (
-                        <p className="employer-banner-text">Our team said: {account.employerNote}</p>
+                        <p id="employer-banner-note" className="employer-banner-text">Our team said: {account.employerNote}</p>
                     )}
                     <TeamContact />
                 </div>
@@ -229,7 +257,7 @@ function StatusBanner(props) {
                 <p className="employer-banner-text">
                     {since ? 'Since ' + since + '. ' : ''}It usually takes 2 school days. We check that your
                     organization is real, using the website on your company profile, and that you can post for it.
-                    Every listing is checked too, before students see it.
+                    You can save drafts and send listings for review. Students see a listing after both checks.
                 </p>
                 <TeamContact />
             </div>
@@ -237,53 +265,15 @@ function StatusBanner(props) {
     );
 }
 
-// What /employer shows: the first things to do. (It becomes the Overview page,
-// with your listings' numbers, once posting is built.) No button here goes
-// anywhere that doesn't work yet
-function GettingStarted(props) {
-    const company = props.account.companyName || 'your organization';
-    return (
-        <>
-            {/* The name on the browser tab (WCAG) */}
-            <title>My company | ScoutSearch</title>
-            {/* The page's one <h1> (WCAG) */}
-            <h1 className="employer-page-title">Getting started</h1>
-            <p className="employer-page-intro">Here's what to do next for {company}.</p>
-
-            {/* A numbered list (<ol>), so screen readers say "list, 3 items" */}
-            <ol className="employer-start-list">
-                <li className="employer-start-step">
-                    <h2 className="employer-start-title">Fill in your company profile</h2>
-                    <p className="employer-start-text">
-                        It's what our team checks before verifying {company}. Students see your name, website,
-                        About, and headquarters next to your listings.
-                    </p>
-                    <Link to="/employer/company" className="employer-main-button">Go to company profile</Link>
-                </li>
-                <li className="employer-start-step">
-                    <h2 className="employer-start-title">Post opportunities</h2>
-                    <p className="employer-start-text">
-                        Coming in the next update. You'll write each listing here, and our team checks it before
-                        students see it. Students apply through your own link (a free Google Form works).
-                    </p>
-                </li>
-                <li className="employer-start-step">
-                    <h2 className="employer-start-title">See what students see</h2>
-                    <p className="employer-start-text">
-                        Opportunities shows every live listing, the way students find them.
-                    </p>
-                    <Link to="/discovery" className="employer-other-button">Browse Opportunities</Link>
-                </li>
-            </ol>
-        </>
-    );
-}
-
 // EmployerLayout is the whole frame. It puts the pieces above together
 function EmployerLayout() {
     const account = useMyAccount();
-    // The page inside this frame (Company profile, ...), or null on /employer itself
-    const outlet = useOutlet();
+    // The banner's sentences the page's <h1> points at, or undefined (see bannerDescriptionIds)
+    const headingDescribedBy = bannerDescriptionIds(account);
+    // The page inside this frame (Overview, Company profile, ...).
+    // What's passed in { } reaches that page through useOutletContext()
+    // (CompanyProfile.jsx reads headingDescribedBy for its <h1>)
+    const outlet = useOutlet({ account, headingDescribedBy });
 
     // Each time an employer page opens, ask the server for the newest status, so
     // a change (like "verified") shows up without logging in again. What's on
@@ -308,10 +298,14 @@ function EmployerLayout() {
     return (
         <>
             <NavBar />
-            <main className="employer-page">
+            {/* A plain box around the menu and the page. (The <main> is the right
+                side only, below: the menu is navigation, not the page's main part) */}
+            <div className="employer-page">
                 <div className="employer-layout">
                     {/* The section menu. <nav> with a name, so screen readers can
                         jump to it and tell it apart from the top bar (WCAG).
+                        It's outside <main>, so "jump to main" goes straight to the
+                        banner and the page.
                         NavLink adds aria-current="page" to the section you're on,
                         which index.css marks with a bar and bold words */}
                     <nav className="employer-menu" aria-label="Employer sections">
@@ -326,19 +320,19 @@ function EmployerLayout() {
                         </ul>
                     </nav>
 
-                    {/* The right side: the banner, then the page */}
-                    <div className="employer-content">
+                    {/* The right side: the banner, then the page. It's the page's
+                        <main> (WCAG: one per page, around what the page is about) */}
+                    <main className="employer-content">
                         <StatusBanner account={account} />
                         {/* Hidden on screen; screen readers read it out when the status
                             changes while you're here (role="status", WCAG) */}
                         <p role="status" className="sr-only">
                             {statusChanged ? changeWords[account.employerStatus] ?? '' : ''}
                         </p>
-                        {/* "??" means "if there's no page inside, show Getting started" */}
-                        {outlet ?? <GettingStarted account={account} />}
-                    </div>
+                        {outlet}
+                    </main>
                 </div>
-            </main>
+            </div>
         </>
     );
 }

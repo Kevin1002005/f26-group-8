@@ -67,6 +67,7 @@ async function opportunities(token: string): Promise<string[]> {
 
 test('the copy really is kept: a job added behind the server\'s back doesn\'t show until it\'s forgotten', async () => {
   const reader = newUser();
+  addProfile(reader.id, { role: 'student' });
   addOpenJob();
   await opportunities(reader.token);
   const sneaky = addOpenJob();
@@ -80,6 +81,7 @@ test('the copy really is kept: a job added behind the server\'s back doesn\'t sh
 // routes get the same test when they're built, packages P5 and P8)
 test('deleting an employer\'s account takes their open listings off Opportunities right away (account.ts)', async () => {
   const reader = newUser();
+  addProfile(reader.id, { role: 'student' });
   const boss = newUser();
   addProfile(boss.id, { role: 'employer', company_name: 'Acme', employer_verified: true });
   // an approved, open listing of theirs, and an imported job

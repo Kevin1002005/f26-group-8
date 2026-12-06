@@ -190,10 +190,9 @@ const questions = [
         // For the adults helping high schoolers. Since 2026-12-05 there are employer accounts,
         // and this is still true: no page or server route gives an employer anything about a
         // student (no profiles, resumes, trackers, or who saved or applied), and since 2026-11
-        // there are no public profiles or posts at all. Check this answer again (and the
-        // Privacy Policy) before employers are ever shown any numbers about their listings
+        // there are no public profiles or posts at all. Employers see weekly Apply press totals only.
         question: "I'm a parent or counselor. What should I know?",
-        answer: "It's free, with no ads. Employers can't see students' profiles or resumes, and we never tell them who saved or applied to their listings (students apply on the employer's own site). Some summer programs charge tuition, so check before applying. Students can look without an account: share the \"Browse high school opportunities\" link above.",
+        answer: "It's free, with no ads. Employers can't see students' profiles or resumes, and we never tell them who saved or applied to their listings (students apply on the employer's own site). Employers see weekly Apply button press totals, with totals below five shown as fewer than five. Some summer programs charge tuition, so check before applying. Students can look without an account: share the \"Browse high school opportunities\" link above.",
     },
     {
         // (2026-12-05) What "checked" means for employer accounts, and what it doesn't:
@@ -731,11 +730,6 @@ function About() {
                                     <li key={fact}>{fact}</li>
                                 ))}
                             </ul>
-                            {/* TAKE THIS OUT when the posting form ships (package P9):
-                                until then employers can sign up and set up their
-                                organization, but can't post listings yet, so the page
-                                mustn't make it sound like they can */}
-                            <p className="about-employers-note">Posting listings is coming soon. You can set up your organization now, and we'll check it.</p>
                             {/* Goes to the Sign up form with "Employer" already picked
                                 ("?as=employer", see Signup.jsx). Only when you're NOT
                                 logged in, like the other Sign up buttons on this page */}

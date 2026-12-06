@@ -37,6 +37,8 @@ import { useTheme } from '../theme.js';
 import { supabase } from '../supabase.js';
 // api() talks to our backend (api.js). The "Your data" buttons use it
 import { api } from '../api.js';
+// Employer settings reference the company profile and listings instead of school details.
+import { useMyAccount } from '../data/my-account.js';
 // Whose account this is, and how to log out after deleting it (login-status.js)
 import { forgetAccountCopies, loggedInId, markLoggedOut } from '../login-status.js';
 
@@ -258,6 +260,8 @@ function ChangePassword() {
 
 // Settings is the whole page. It puts the pieces above together.
 function Settings() {
+    const { role } = useMyAccount();
+    const isEmployer = role === 'employer';
     // All the choices, read from the browser when the page opens.
     // (Passing loadSettings without () means "only read them the first time")
     const [settings, setSettings] = useState(loadSettings);
@@ -345,7 +349,8 @@ function Settings() {
     // "Delete my account": after checking (it can't be undone), deletes the account and
     // everything saved with it, removes this browser's copies too, then logs out
     async function deleteAccount() {
-        if (!window.confirm('Delete your account and everything saved with it (your details, tracker, and resumes)? This can\'t be undone.')) return;
+        const contents = isEmployer ? 'your company profile and job listings' : 'your details, tracker, and resumes';
+        if (!window.confirm('Delete your account and everything saved with it (' + contents + ')? This can’t be undone.')) return;
         const id = loggedInId();
         setMessage('Deleting your account...');
         try {
@@ -425,12 +430,17 @@ function Settings() {
                             {/* This tab used to only say "Coming soon", so the dropdown's
                                 link here was a dead end. Now it sends you to the page
                                 where you really can change those things */}
-                            <p className="settings-text">Your name, school, major, and what you're looking for are on My info. Only you see them.</p>
-                            {/* A Link, not a button, because it goes to another page.
-                                It borrows the pill look of the Reset buttons */}
-                            <Link to="/my-info" className="settings-button settings-edit-profile-link">
-                                Go to My info
-                            </Link>
+                            {isEmployer ? (
+                                <>
+                                    <p className="settings-text">Manage your organization’s details from Company profile.</p>
+                                    <Link to="/employer/company" className="settings-button settings-edit-profile-link">Go to Company profile</Link>
+                                </>
+                            ) : role === 'student' && (
+                                <>
+                                    <p className="settings-text">Your name, school, major, and what you're looking for are on My info. Only you see them.</p>
+                                    <Link to="/my-info" className="settings-button settings-edit-profile-link">Go to My info</Link>
+                                </>
+                            )}
 
                             <div className="settings-group">
                                 <h3 className="settings-legend">Change password</h3>
@@ -538,8 +548,10 @@ function Settings() {
                             <div className="settings-group">
                                 <h3 className="settings-legend">Your data</h3>
                                 <p className="settings-hint">
-                                    Get a copy of everything ScoutSearch has saved about you, or delete your account and
-                                    everything saved with it. See the <Link to="/privacy-policy">Privacy Policy</Link>.
+                                    {isEmployer
+                                        ? 'Your download includes your company profile, job listings, and reports you filed. Deleting your account also removes your listings. '
+                                        : 'Get a copy of everything ScoutSearch has saved about you, or delete your account and everything saved with it. '}
+                                    See the <Link to="/privacy-policy">Privacy Policy</Link>.
                                 </p>
                                 <div className="settings-footer">
                                     <button type="button" className="settings-button" onClick={downloadData}>

@@ -72,8 +72,8 @@ function AccountCheckFailed() {
 // logged-in account can use (Settings)
 function RequireLogin(props) {
     const loggedInId = useLoggedInId();
-    const profile = useMyProfile();
     const account = useMyAccount();
+    const profile = useMyProfile(account.role === 'student');
     const location = useLocation();
 
     // A guest on a page that allows guests: show it (it knows you're a guest

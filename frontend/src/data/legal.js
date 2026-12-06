@@ -22,7 +22,8 @@ export const legal = {
   // before students see it. Added: the rules for employers and their listings, what an employer
   // account gives us and who sees it, safety tips for students, and the browser's copy of which
   // kind of account you have. Employers still never see anything about students)
-  policyVersion: "2026-12-05",
+  // This revision also describes weekly Apply press totals and unsaved listing drafts.
+  policyVersion: "2026-12-05.2",
   // The day the policies take effect, like "November 20, 2026"
   effectiveDate: "December 5, 2026",
   // Who runs ScoutSearch and is responsible for the data: a person, a student team, or an
@@ -127,6 +128,13 @@ export const browserStorage = [
     category: "Functional",
     purpose: "So they open right away and keep working offline, plus any changes not sent to your account yet. Kept separately for each account, so on a shared computer the next person can't see yours.",
     lasts: "Until you log out, delete your account, or clear this site's data. Your account keeps them, so they come back when you log in again. (Changes made offline that haven't reached your account yet stay until they're sent, the next time you log in here.)",
+  },
+  {
+    // scoutsearch-employer-listing-draft:<listing or new>:<account>
+    name: "Unsaved listing changes",
+    category: "Functional",
+    purpose: "Restores unsaved changes if you reload the same tab while editing a listing. Each draft is kept separately for its account.",
+    lasts: "Until you save or clear the draft, log out, delete your account, or close the tab.",
   },
   {
     name: "Your settings",

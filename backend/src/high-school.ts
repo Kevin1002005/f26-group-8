@@ -72,7 +72,20 @@ export function costOf(payText: string | null | undefined): number | null {
 
 // ---------- what each job says, worked out once ----------
 export type Facts = { grades: number[] | null; age: number | null; cost: number | null };
-type PostFields = { title: string; description?: string | null; requirements?: string[] | null; pay_text?: unknown };
+type PostFields = {
+  title: string; description?: string | null; requirements?: string[] | null;
+  pay_text?: unknown; eligible_years?: unknown; min_age?: unknown;
+};
+
+// Employer forms have grade checkboxes alongside college years. Use the
+// checked grades before looking for grade words in the rest of the posting.
+export function listedGrades(years: unknown): number[] | null {
+  if (!Array.isArray(years)) return null;
+  const grades = [...new Set(years.flatMap((year) =>
+    typeof year === 'string' && /^grade-(9|10|11|12)$/.test(year) ? [Number(year.slice(6))] : [],
+  ))].sort((a, b) => a - b);
+  return grades.length ? grades : null;
+}
 // Kept per job (the job list is loaded once every few minutes, and every request asks about the
 // same jobs). A WeakMap forgets a job once the list it was in is gone
 const known = new WeakMap<object, Facts>();
@@ -80,7 +93,13 @@ export function factsOf(job: PostFields): Facts {
   let facts = known.get(job);
   if (!facts) {
     const text = [job.title, job.description ?? '', ...(job.requirements ?? []).filter((r) => typeof r === 'string')].join('\n');
-    facts = { grades: gradesIn(text), age: minimumAge(text), cost: costOf(typeof job.pay_text === 'string' ? job.pay_text : null) };
+    const age = typeof job.min_age === 'number' && Number.isInteger(job.min_age)
+      && job.min_age >= 13 && job.min_age <= 21 ? job.min_age : minimumAge(text);
+    facts = {
+      grades: listedGrades(job.eligible_years) ?? gradesIn(text),
+      age,
+      cost: costOf(typeof job.pay_text === 'string' ? job.pay_text : null),
+    };
     known.set(job, facts);
   }
   return facts;

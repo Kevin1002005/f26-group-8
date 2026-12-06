@@ -104,7 +104,8 @@ function keepCopy(account, row) {
 // What we know right now, for the logged-in account:
 //   row    what the server sent ({ data, onboarded_at, updated_at }) or this browser's copy of it, or null
 //   state  "loading", "ready", or "offline"
-let current = { account: null, row: null, state: 'loading' };
+const NO_PROFILE = { account: null, row: null, state: 'loading' };
+let current = NO_PROFILE;
 const listeners = new Set();
 function update(next) {
     current = next;
@@ -217,9 +218,12 @@ function subscribe(listener) {
 }
 
 // The React "hook" pages use (see the top of this file)
-export function useMyProfile() {
-    const account = useLoggedInId();
-    const snapshot = useSyncExternalStore(subscribe, () => snapshotFor(account));
+export function useMyProfile(enabled = true) {
+    const loggedIn = useLoggedInId();
+    // Guest-style pages can wait until they know a student is signed in.
+    const account = enabled ? loggedIn : null;
+    // A disabled read must not change the shared snapshot used by another component.
+    const snapshot = useSyncExternalStore(subscribe, () => !loggedIn || account ? snapshotFor(account) : NO_PROFILE);
 
     // Ask the server once per visit (and again if it couldn't be reached last time)
     useEffect(() => {

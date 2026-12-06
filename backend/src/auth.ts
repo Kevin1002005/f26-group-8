@@ -2,7 +2,8 @@
 // logged in: the frontend sends your Supabase token as  Authorization: Bearer <token>.
 //   GET /api/auth/me    who you are -> { id, email, username, display_name, avatar_url,
 //                                        role, company_name, employer_verified,
-//                                        employer_status, employer_note, verified_at }
+//                                        employer_status, employer_note, employer_requested_at,
+//                                        verified_at }
 //                       the first time you call it, it makes your row in the profiles table
 //   POST /api/auth/employer-request   body { company_name, agree: true }   (plans.md Task JB4)
 //                       turns a student account into an employer account that waits for an
@@ -51,12 +52,14 @@ type ProfileRow = {
   employer_reviewed_at: string | null;
 };
 
-// what we send back (GET /me, and employer-request's { profile }): the row, without the two
-// dates the page doesn't need, plus verified_at: when an admin verified this employer, or null
-// if they aren't verified (for "You're verified" on the employer's pages)
-export type Profile = Omit<ProfileRow, 'employer_requested_at' | 'employer_reviewed_at'> & { verified_at: string | null };
+// what we send back (GET /me, and employer-request's { profile }): the row, with
+// employer_requested_at (when they asked to be an employer: the waiting banner says "since {date}"),
+// but without employer_reviewed_at. That one only feeds verified_at: when an admin verified this
+// employer, or null if they aren't verified (for "You're verified" on the employer's pages). The
+// review date of a rejection or suspension stays out: the page doesn't need it
+export type Profile = Omit<ProfileRow, 'employer_reviewed_at'> & { verified_at: string | null };
 function profileFor(row: ProfileRow): Profile {
-  const { employer_requested_at: _asked, employer_reviewed_at: reviewedAt, ...shown } = row;
+  const { employer_reviewed_at: reviewedAt, ...shown } = row;
   return { ...shown, verified_at: row.employer_status === 'verified' ? reviewedAt : null };
 }
 
@@ -136,7 +139,7 @@ router.get('/me', async (req, res) => {
   }
 
   // the profile itself, not wrapped in { profile }: that's the shape in the shared contract.
-  // (employer portal: profileFor adds verified_at, and leaves out the two dates only this file uses)
+  // (employer portal: profileFor adds verified_at, and leaves out employer_reviewed_at)
   res.json(profileFor(result.profile));
 });
 

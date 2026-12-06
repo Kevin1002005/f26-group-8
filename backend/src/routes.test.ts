@@ -1,6 +1,7 @@
 // Tests for the account routes (auth.ts): GET /api/auth/me (plans.md S4), that the old
 // password routes are gone (S5), and POST /api/auth/employer-request (JB4).
-// And who can reach a job (jobs.ts and job-status.ts). Anthony's tests for the employer job routes
+// And who can reach a job (jobs.ts and job-status.ts), and which jobs a student can save to their
+// Application tracker (applications.ts). Anthony's tests for the employer job routes
 // (JB5) were here too: those routes were removed on 2026-12-05 (employers post through
 // /api/employer instead, tested in employer.test.ts), and his tests of the job fields moved to
 // listing-rules.test.ts with readJobFields.
@@ -11,7 +12,7 @@ import { test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import type { AddressInfo } from 'node:net';
 import express from 'express';
-import { startFakeSupabase, resetFake, newUser, addProfile, tokenFor, tables, authUsers, brokenTables, profileRaces } from './fake-supabase.js';
+import { startFakeSupabase, resetFake, newUser, addProfile, addRow, tokenFor, tables, authUsers, brokenTables, missingColumns, profileRaces } from './fake-supabase.js';
 
 // the fake has to be running BEFORE the routes are loaded: db.ts makes the Supabase client
 // as soon as it's imported, using SUPABASE_URL
@@ -22,12 +23,16 @@ process.env.SUPABASE_SECRET_KEY = 'not-a-real-key';
 process.env.JOBS_CACHE_SECONDS = '0';
 const { default: authRouter } = await import('./auth.js');
 const { default: jobsRouter } = await import('./jobs.js');
+// the Application tracker's routes: saving a job copies its apply link onto the card, and which
+// jobs may be saved follows the same rule as a job by link (job-status.ts)
+const { default: applicationsRouter } = await import('./applications.js');
 
 // a small app with the same mount paths as app.ts
 const app = express();
 app.use(express.json());
 app.use('/api/auth', authRouter);
 app.use('/api/jobs', jobsRouter);
+app.use('/api/applications', applicationsRouter);
 const server = app.listen(0);
 const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 
@@ -84,7 +89,7 @@ test('me: the first visit makes a student profile, and later visits get the same
     id: user.id, email: 'new@example.com', username: null, display_name: null, avatar_url: null,
     role: 'student', company_name: null, employer_verified: false,
     // (the employer portal: only employers have a state, so these are empty for a student)
-    employer_status: null, employer_note: null, verified_at: null,
+    employer_status: null, employer_note: null, employer_requested_at: null, verified_at: null,
   });
 
   const second = await call('GET', '/api/auth/me', { token: user.token });
@@ -182,6 +187,9 @@ test('employer request: a student becomes an employer waiting for review (even b
   assert.equal(answer.body.profile.employer_verified, false);
   assert.equal(answer.body.profile.employer_status, 'awaiting');
   assert.equal(answer.body.profile.verified_at, null);
+  // when they asked, for the waiting banner's "since {date}"
+  assert.equal(answer.body.profile.employer_requested_at, tables.profiles![0]!.employer_requested_at);
+  assert.ok(answer.body.profile.employer_requested_at);
   assert.equal(tables.profiles!.length, 1);
 });
 
@@ -350,4 +358,104 @@ test('/for-me never includes posted_by either', async () => {
   const listed = forMe.body.jobs.find((row: { id: string }) => row.id === job.id);
   assert.ok(listed, 'the open employer job is in /for-me');
   assert.equal('posted_by' in listed, false);
+});
+
+test('Discovery keeps public jobs readable before the employer migration', async () => {
+  const job = addJob({ department: 'Production', eligible_years: ['grade-11'], min_age: 16 });
+  const account = student();
+  const byLink = '/api/jobs/' + job.id;
+  const details = await call('GET', byLink);
+  assert.equal(details.body.job.department, 'Production');
+  assert.deepEqual(details.body.job.eligible_years, ['grade-11']);
+  assert.equal(details.body.job.min_age, 16);
+
+  missingColumns.add('jobs.department');
+  for (const path of [byLink, '/api/jobs', '/api/jobs/for-me']) {
+    const answer = await call('GET', path, { token: account.token });
+    assert.equal(answer.status, 200, path);
+    const shown = answer.body.job ?? answer.body.jobs[0];
+    assert.equal(shown.id, job.id, path);
+    assert.equal('posted_by' in shown, false, path);
+    assert.equal('min_age' in shown, false, path);
+  }
+});
+
+test('a new account gets student Discovery after /auth/me, and other roles use the public list', async () => {
+  const firstVisit = newUser();
+  assert.equal((await call('GET', '/api/auth/me', { token: firstVisit.token })).status, 200);
+  for (const path of ['/api/jobs/for-me', '/api/jobs/picked']) {
+    assert.equal((await call('GET', path, { token: firstVisit.token })).status, 200, path);
+    for (const restricted of [employer(false), employer(true), admin()]) {
+      assert.equal((await call('GET', path, { token: restricted.token })).status, 403, path);
+      assert.equal((await call('GET', '/api/jobs', { token: restricted.token })).status, 200);
+    }
+  }
+});
+
+test('/picked (Picked for you) never includes posted_by either', async () => {
+  const boss = employer(true);
+  const job = addJob({ source: 'employer', posted_by: boss.id, external_id: null, status: 'open', organization: 'Acme', level: 'high-school', type: 'program' });
+  // an imported one too, from another company (each set of 3 picks comes from different companies)
+  addJob({ level: 'high-school', organization: 'Outside Co' });
+  // Picked for you only picks for a student who has said high school or college (picks.ts:
+  // otherwise it answers with no jobs and ignored: 'level', and the test would pass without
+  // checking anything). A high schooler is the simplest: they get jobs of any kind for their
+  // level, with no major, skills, or resume needed
+  const kid = student();
+  addRow('student_profiles', { student_id: kid.id, data: { level: 'high-school' } });
+
+  const picked = await call('GET', '/api/jobs/picked', { token: kid.token });
+  assert.equal(picked.status, 200);
+  assert.equal(picked.body.ignored, null);
+  assert.equal(picked.body.jobs.length, 2);
+  assert.ok(picked.body.jobs.some((row: { id: string }) => row.id === job.id), 'the open employer job is picked');
+  for (const row of picked.body.jobs) assert.equal('posted_by' in row, false, row.organization);
+});
+
+
+// ---------- Saving a job to the Application tracker (applications.ts, 2026-12-05) ----------
+// "Save" copies the job's title, company, deadline, and apply link onto the student's card, from
+// the jobs table. Which jobs may be saved is the same list as a job by link (open, paused, closed),
+// and the card only keeps the apply link while the job can still be applied to
+
+test('saving to the tracker: an open job keeps its apply link; paused and closed ones are saved without it', async () => {
+  const boss = employer(true);
+  const kid = student();
+  const open = addJob({ source: 'employer', posted_by: boss.id, external_id: null, status: 'open', organization: 'Acme', apply_url: 'https://acme.example/apply' });
+  const paused = addJob({ source: 'employer', posted_by: boss.id, external_id: null, status: 'paused', organization: 'Acme', apply_url: 'https://acme.example/paused' });
+  const closed = addJob({ status: 'closed', apply_url: 'https://outside.example/closed' });
+
+  const savedOpen = await call('POST', '/api/applications', { token: kid.token, body: { job_id: open.id } });
+  assert.equal(savedOpen.status, 201);
+  assert.equal(savedOpen.body.application.link, 'https://acme.example/apply');
+
+  for (const job of [paused, closed]) {
+    const saved = await call('POST', '/api/applications', { token: kid.token, body: { job_id: job.id } });
+    assert.equal(saved.status, 201, job.status);
+    // still saved (a student who saved it before it was paused shouldn't lose it), with the job's
+    // own title, but no way to apply: GET /api/jobs/:id leaves the link out for these too
+    assert.equal(saved.body.application.title, job.title, job.status);
+    assert.equal(saved.body.application.link, null, job.status);
+  }
+
+  // and that's what's in the table: one card each, only the open job's with a link
+  assert.deepEqual(
+    tables.applications!.map((row) => [row.job_id, row.link]),
+    [[open.id, 'https://acme.example/apply'], [paused.id, null], [closed.id, null]],
+  );
+});
+
+test('saving to the tracker: draft, waiting, and taken-down jobs are not found, and nothing is saved', async () => {
+  const boss = employer(true);
+  const kid = student();
+  // (straight into the fake's table: the routes can't make these statuses yet)
+  for (const status of ['draft', 'pending', 'rejected']) {
+    const job = addJob({ source: 'employer', posted_by: boss.id, external_id: null, status });
+    const answer = await call('POST', '/api/applications', { token: kid.token, body: { job_id: job.id } });
+    assert.equal(answer.status, 404, status);
+    // the same answer as a job that doesn't exist, so it doesn't say the listing is there
+    assert.deepEqual(answer.body, { error: 'Job not found' }, status);
+  }
+  // (?? []: the fake only makes the applications table the first time something uses it)
+  assert.equal((tables.applications ?? []).length, 0);
 });

@@ -1,34 +1,31 @@
 // Tests for listing-rules.ts: the rules for what an employer may type into a listing or their
 // company profile. Plain functions, so these call them directly (no server, no database).
-// Most of these are Anthony's JB5 tests (they were in routes.test.ts and went through
-// POST /api/jobs and PATCH /api/jobs/:id). Those routes were removed on 2026-12-05 and readJobFields
-// moved here, so his tests moved with it and now ask readJobFields itself: the same cases, the same
-// answers. (Invisible characters are written as \u escapes, like ​, so they can't get lost.)
+// These cover draft validation and the separate checks before sending a listing for review.
 // run them:   cd backend  &&  npm test
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { contactDetailsProblem, findContactDetails, isRealDate, oneLine, readJobFields } from './listing-rules.js';
+import { contactDetailsProblem, findContactDetails, isRealDate, oneLine, readListingFields, listingReadyProblem, oneYearFromToday } from './listing-rules.js';
 
 // a job the way the Post a job form would send it
 const goodJob = {
   title: 'Software Engineering Intern', type: 'internship', level: 'college', location: 'Boston, MA',
-  setting: 'hybrid', paid: true, pay_text: '$25/hr', deadline: '2099-01-01',
+  setting: 'hybrid', paid: true, pay_text: '$25/hr', deadline: oneYearFromToday(),
   description: 'First line.\nSecond line.', requirements: ['Python', '   ', 'Git'], apply_url: 'https://acme.example/jobs/1',
 };
 
-// readJobFields's answer when it should be fine: the fields (the test fails if it's a problem)
+// readListingFields's answer when it should be fine: the fields (the test fails if it's a problem)
 function fieldsOf(body: unknown, partial = false) {
-  const read = readJobFields(body, partial);
+  const read = readListingFields(body, partial ? goodJob : null);
   assert.ok('fields' in read, `expected fields, got: ${JSON.stringify(read)}`);
   return read.fields;
 }
-// true if readJobFields refuses the body (a problem, which the routes turn into a 400)
-const refused = (body: unknown, partial = false) => 'problem' in readJobFields(body, partial);
+// true if readListingFields refuses the body (a problem, which the routes turn into a 400)
+const refused = (body: unknown, partial = false) => 'problem' in readListingFields(body, partial ? goodJob : null);
 
 
-// ---------- readJobFields (Anthony's JB5 tests) ----------
+// ---------- readListingFields (Anthony's JB5 tests) ----------
 
-test('readJobFields: a whole job comes back cleaned up: blank requirements dropped, the description keeps its lines', () => {
+test('readListingFields: a whole job comes back cleaned up: blank requirements dropped, the description keeps its lines', () => {
   const fields = fieldsOf(goodJob);
   assert.deepEqual(fields.requirements, ['Python', 'Git']);
   assert.equal(fields.description, 'First line.\nSecond line.');
@@ -36,7 +33,7 @@ test('readJobFields: a whole job comes back cleaned up: blank requirements dropp
   assert.equal(fields.apply_url, 'https://acme.example/jobs/1');
 });
 
-test('readJobFields: the server decides status, source, owner and company, never the body', () => {
+test('readListingFields: the server decides status, source, owner and company, never the body', () => {
   const fields = fieldsOf({
     ...goodJob, status: 'open', source: 'greenhouse', posted_by: crypto.randomUUID(), organization: 'Google',
     external_id: 'x', id: crypto.randomUUID(),
@@ -46,14 +43,14 @@ test('readJobFields: the server decides status, source, owner and company, never
   }
 });
 
-test('readJobFields: bad fields are refused with a clear message', () => {
+test('readListingFields: bad fields are refused with a clear message', () => {
   const bad = [
     { ...goodJob, title: '' },
     { ...goodJob, title: undefined },
     { ...goodJob, title: 'x'.repeat(151) },
     { ...goodJob, title: 'PhD Research Intern' },
     { ...goodJob, type: 'full-time' },
-    { ...goodJob, level: undefined },
+    { ...goodJob, level: 'unknown' },
     { ...goodJob, setting: 'moon' },
     { ...goodJob, paid: 'yes' },
     { ...goodJob, deadline: '2020-01-01' },
@@ -62,35 +59,35 @@ test('readJobFields: bad fields are refused with a clear message', () => {
     { ...goodJob, requirements: 'Python' },
     { ...goodJob, requirements: Array(21).fill('Python') },
     { ...goodJob, apply_url: 'javascript:alert(1)' },
-    { ...goodJob, apply_url: 'acme.example/jobs' },
+    { ...goodJob, apply_url: 'http://acme.example/jobs' },
     { ...goodJob, description: 'x'.repeat(5001) },
     ['not', 'an', 'object'],
   ];
   for (const body of bad) {
-    const read = readJobFields(body, false);
+    const read = readListingFields(body, null);
     assert.ok('problem' in read, JSON.stringify(body).slice(0, 80));
     assert.equal(typeof read.problem, 'string');
   }
 });
 
-test('readJobFields: the required fields alone are enough, and empty optional ones become null', () => {
-  const fields = fieldsOf({ title: 'Research Assistant', type: 'research', level: 'high-school', location: '', apply_url: '' });
+test('readListingFields: a title alone saves a draft, and empty optional fields become null', () => {
+  const fields = fieldsOf({ title: 'Research Assistant', location: '', apply_url: '' });
   assert.equal(fields.location, null);
   assert.equal(fields.apply_url, null);
   // (requirements wasn't sent, so it isn't in the fields: the database's default, [], fills it in)
   assert.equal('requirements' in fields, false);
 });
 
-test('readJobFields (changing a job): only what was sent; nothing, or only fields we ignore, is "Nothing to change"', () => {
+test('readListingFields (changing a job): only returns fields the employer may change', () => {
   const fields = fieldsOf({ title: 'Hardware Intern', location: null, status: 'open', organization: 'Google' }, true);
   assert.deepEqual(fields, { title: 'Hardware Intern', location: null });
-  assert.ok(refused({}, true));
-  assert.ok(refused({ status: 'open' }, true));
+  assert.deepEqual(fieldsOf({}, true), {});
+  assert.deepEqual(fieldsOf({ status: 'open' }, true), {});
   assert.ok(refused({ apply_url: 'javascript:alert(1)' }, true));
   assert.ok(refused({ title: 'MBA Intern' }, true));
 });
 
-test('readJobFields: apply_url at most 500 letters, no spaces or hidden characters, saved the standard way', () => {
+test('readListingFields: apply_url at most 500 letters, no spaces or hidden characters, saved the standard way', () => {
   for (const apply_url of ['https://acme.example/' + 'a'.repeat(500), 'https://acme.example/apply now', 'https://acme.example/\u0000', 'https://acme.example/​x']) {
     assert.ok(refused({ ...goodJob, apply_url }), apply_url.slice(0, 40));
   }
@@ -100,7 +97,7 @@ test('readJobFields: apply_url at most 500 letters, no spaces or hidden characte
   assert.ok(refused({ ...goodJob, apply_url: 'https://a.example/' + 'é'.repeat(100) }));
 });
 
-test('readJobFields: invisible characters can\'t sneak a grad-school title past the rule, but emoji stay whole', () => {
+test('readListingFields: invisible characters can\'t sneak a grad-school title past the rule, but emoji stay whole', () => {
   // a combining grapheme joiner, a variation selector, a Hangul filler, a zero-width joiner, a zero-width space
   for (const title of ['P͏hD Intern', 'P️hD Intern', 'Grㅤad Intern', 'P‍hD Intern', 'P​hD Intern']) {
     assert.ok(refused({ ...goodJob, title }), JSON.stringify(title));
@@ -111,11 +108,11 @@ test('readJobFields: invisible characters can\'t sneak a grad-school title past 
   assert.equal(fieldsOf({ ...goodJob, title: 'Coding Intern \u{1F469}‍\u{1F4BB}' }).title, 'Coding Intern \u{1F469}‍\u{1F4BB}');
 });
 
-test('readJobFields: a year-0000 deadline is refused, not left for the database to fail on', () => {
+test('readListingFields: a year-0000 deadline is refused, not left for the database to fail on', () => {
   assert.ok(refused({ deadline: '0000-01-01' }, true));
 });
 
-test('readJobFields: text the database can\'t store is refused, and invisible and control characters are removed', () => {
+test('readListingFields: text the database can\'t store is refused, and invisible and control characters are removed', () => {
   // half an emoji, in a one-line field, the description, and a requirement
   for (const body of [{ ...goodJob, title: 'Intern \ud800' }, { ...goodJob, description: 'Hi \udc00' }, { ...goodJob, requirements: ['ok', '\ud83d'] }]) {
     assert.ok(refused(body));
@@ -126,8 +123,10 @@ test('readJobFields: text the database can\'t store is refused, and invisible an
   assert.equal(fields.description, 'Line one.\nLine two.\tEnd');
 });
 
-test('readJobFields (changing a job): empty choices clear setting and paid, and a passed deadline doesn\'t block the edit', () => {
-  const fields = fieldsOf({ title: 'Same Intern', setting: '', paid: '', deadline: '2020-01-01' }, true);
+test('readListingFields (changing a job): empty choices clear setting and paid, and a passed deadline doesn\'t block the edit', () => {
+  const result = readListingFields({ title: 'Same Intern', setting: '', paid: '', deadline: '2020-01-01' }, { ...goodJob, deadline: '2020-01-01' });
+  assert.ok('fields' in result);
+  const fields = result.fields;
   assert.equal(fields.setting, null);
   assert.equal(fields.paid, null);
   assert.equal(fields.deadline, '2020-01-01');
@@ -180,4 +179,11 @@ test('contactDetailsProblem: a plain message that names what was found, or null'
   assert.match(contactDetailsProblem('See bakery.com', 'About', 'the Website box')!, /^About can't include a web link \(bakery\.com\)\. Put it in the Website box/);
   assert.match(contactDetailsProblem('Email jobs@bakery.com', 'About', 'the Website box')!, /^About can't include an email address/);
   assert.match(contactDetailsProblem('Call 617-555-0134', 'Headquarters', 'the Website box')!, /^Headquarters can't include a phone number/);
+});
+
+test('a draft must supply the full listing before entering review', () => {
+  assert.equal(listingReadyProblem({ title: 'Research Assistant' })?.field, 'type');
+  assert.equal(listingReadyProblem({ ...goodJob, level: 'high-school' })?.field, 'min_age');
+  assert.equal(listingReadyProblem({ ...goodJob, level: 'high-school', min_age: 16, employment_type: 'contract' })?.field, 'employment_type');
+  assert.equal(listingReadyProblem(goodJob), null);
 });

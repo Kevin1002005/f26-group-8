@@ -13,7 +13,7 @@
 // sent anywhere: this file runs on our server.
 
 // What a post says about grades, age, and cost, and a high schooler's grade (high-school.ts)
-import { factsOf, gradeOf, gradesIn, gradesInWords } from './high-school.js';
+import { factsOf, gradeOf, gradesIn, gradesInWords, listedGrades } from './high-school.js';
 
 // The words a job TITLE uses when it's in each field. The names are the same as the site's list
 // (frontend/src/data/majors.js): if you add a major there, add it here too.
@@ -475,7 +475,10 @@ export type CheckStatus = 'have' | 'missing' | 'no' | 'check';
 export type CheckItem = { kind: 'level' | 'line' | 'skill' | 'experience' | 'grade' | 'age' | 'cost'; text: string; status: CheckStatus; note?: string };
 // the parts of a job the checklist reads: fitFor's, plus the lines under "What they're looking for"
 // and the description (as the post wrote them, upper/lower case and all), and the pay line
-export type CheckJob = FitJob & { requirements?: string[] | null; description?: string | null; pay_text?: unknown };
+export type CheckJob = FitJob & {
+  requirements?: string[] | null; description?: string | null; pay_text?: unknown;
+  eligible_years?: unknown; min_age?: unknown;
+};
 
 // How a high schooler's grade compares with the grades a post is for (gradesIn in high-school.ts)
 function gradeCheck(student: Student, grades: number[]): { status: CheckStatus; note: string } {
@@ -618,8 +621,9 @@ export function checklistFor(job: CheckJob, student: Student, has: (w: string) =
   // program costs to attend. All read from the post itself (high-school.ts)
   const facts = factsOf(job);
   const highSchooler = student.level === 'high-school';
+  const hasGradeBoxes = listedGrades(job.eligible_years) !== null;
   const gradeLine = (line: string) => highSchooler && gradesIn(line) !== null;
-  if (highSchooler && facts.grades && !(job.requirements ?? []).some((l) => typeof l === 'string' && gradeLine(l))) {
+  if (highSchooler && facts.grades && (hasGradeBoxes || !(job.requirements ?? []).some((l) => typeof l === 'string' && gradeLine(l)))) {
     items.push({ kind: 'grade', text: `For ${gradesInWords(facts.grades)}`, ...gradeCheck(student, facts.grades) });
   }
   if (highSchooler && facts.age !== null) {
@@ -675,7 +679,7 @@ export function checklistFor(job: CheckJob, student: Student, has: (w: string) =
   const lines = (job.requirements ?? []).filter((l): l is string => typeof l === 'string' && l.trim() !== '').slice(0, MOST_CHECK_LINES);
   for (const line of lines) {
     // a line about which grades it's for, for a high schooler: checked against their grade
-    const grades = highSchooler ? gradesIn(line) : null;
+    const grades = highSchooler && !hasGradeBoxes ? gradesIn(line) : null;
     if (grades) {
       items.push({ kind: 'grade', text: line, ...gradeCheck(student, grades) });
       continue;
